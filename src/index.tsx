@@ -2,9 +2,10 @@
 import React from 'react';
 import { render } from 'ink';
 import meow from 'meow';
+import { join } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { App } from './App.js';
-import { DashboardUpdateService } from './services/project/DashboardUpdateService.js';
+import { DashboardUpdateService, sourceHash } from './services/project/DashboardUpdateService.js';
 import type { DashboardUpdateResult } from './services/project/DashboardUpdateService.js';
 import type { PipelineEvent, PipelineEventSink } from './services/project/pipelinePhases.js';
 import { TOTAL_STEPS, phaseStep, phaseStepLabel } from './services/project/pipelinePhases.js';
@@ -31,11 +32,14 @@ const cli = meow(`
                      list               List registered dashboards
                      status             Show one dashboard's status
                      runs               List recent pipeline runs
+                     prepare | apply | refresh | cancel | preview | mcp
                      resume <run-id>    Resume a failed run
                      rollback           Roll back to the previous deploy
 
   Options
     --dashboard         Dashboard id, name, or title
+    --run               External run id (status, cancel, apply)
+    --artifact          DashboardSpec JSON file for agent apply
     --all               Target all dashboards (regen; with --prompt: modify all; with agent remove: remove all)
     --data              Data source file: .csv, .xlsx, or .json
     --name              Dashboard display name for creation
@@ -92,6 +96,8 @@ const cli = meow(`
       type: 'boolean',
       shortFlag: 'h',
     },
+    artifact: { type: 'string' },
+    run: { type: 'string' },
     dashboard: {
       type: 'string',
     },
@@ -299,7 +305,12 @@ function boardStatus(board: BoardConfig) {
   // Data is stale when any source file changed after the last generation.
   const dataStale = Boolean(
     board.generatedAt &&
-    dataFiles.some((file) => file.modifiedAt && file.modifiedAt > board.generatedAt!),
+    dataFiles.some((file, index) => {
+      if (index === 0 && board.sourceHash && file.exists) {
+        try { return sourceHash(file.path) !== board.sourceHash; } catch { return true; }
+      }
+      return file.modifiedAt && file.modifiedAt > board.generatedAt!;
+    }),
   );
   return {
     id: board.id,
@@ -428,6 +439,55 @@ if (!command || command === 'start') {
   process.exit(0);
 } else if (command === 'agent') {
   const action = cli.input[1];
+  if (!await handleLocalAgent(action)) await providerCommand(action);
+} else {
+  console.error(`Unknown command: ${command}`);
+  console.error('Run "openboard --help" to see available commands.');
+  process.exit(1);
+}
+
+async function handleLocalAgent(action: string) {
+  if (action === 'mcp') {
+    const { mcp } = await import('./services/external/Mcp.js');
+    await mcp();
+    return true;
+  }
+  const run = cli.flags.run ?? cli.input[2];
+  if (!['prepare', 'apply', 'cancel', 'refresh', 'preview', 'status'].includes(action)
+    && !(action === 'resume' && run?.startsWith('ext-'))) return false;
+  const { external, externalBoards } = await import('./services/external/External.js');
+  const selector = cli.flags.dashboard;
+  try {
+    if (action === 'status' && run?.startsWith('run-')) {
+      const record = makeService().listRuns(100).find(entry => entry.runId === run);
+      if (!record) throw Error('Unknown run');
+      printJson({ success: true, action, runId: run, status: record.status, currentPhase: record.currentPhase,
+        dashboardSelector: record.boardName, errorCode: record.errorCode, error: record.error });
+      return true;
+    }
+    const local = selector && ['preview', 'status'].includes(action) &&
+      externalBoards().some(board => board.dashboardSelector === selector);
+    if (action === 'status' && !run && !local) return false;
+    if (action === 'preview' && !local) {
+      const board = selector && makeService().findBoard(selector);
+      if (!board || !board.components.some(file => file.endsWith('.tsx') && existsSync(join(board.outputDir, 'src', file)))) throw Error('No ready dashboard for this selector');
+      const { PreviewService } = await import('./services/deploy/PreviewService.js');
+      const result = await PreviewService.start(board.outputDir, 5173, line => console.error(line));
+      if (!result.url || !(await fetch(result.url)).ok) throw Error(result.error ?? 'Preview unavailable');
+      printJson({ success: true, action, url: result.url, dashboardSelector: board.name, health: 'ok', pid: process.pid });
+    } else {
+      const result = await external(action, { ...cli.flags, run });
+      printJson({ success: true, action, ...result });
+    }
+  } catch (error) {
+    printJson({ success: false, action, runId: run, errorCode: 'E_VALIDATION', error: error instanceof Error ? error.message : String(error) });
+    process.exitCode = 1;
+    if (action === 'preview') process.exit(1);
+  }
+  return true;
+}
+
+async function providerCommand(action: string) {
   const service = makeService();
   const onProgress = lineProgress; // progress flows through the pipeline sink
 
@@ -696,15 +756,18 @@ if (!command || command === 'start') {
   }
 
   if (action === 'list') {
+    const { externalBoards } = await import('./services/external/External.js');
+    const localBoards = externalBoards();
     const boards = service.listBoards();
+    if (!jsonMode) for (const board of localBoards) console.log(board.dashboardSelector, board.dashboard, 'external');
     if (jsonMode) {
       printJson({
         success: true,
         action: 'list',
-        dashboards: boards.map((board) => boardStatus(board)),
+        dashboards: [...boards.map((board) => boardStatus(board)), ...localBoards],
       });
     } else {
-      if (boards.length === 0) {
+      if (boards.length + localBoards.length === 0) {
         console.log('No dashboards registered.');
       }
       for (const board of boards) {
@@ -938,9 +1001,5 @@ if (!command || command === 'start') {
     console.error('Or: openboard agent list | status | runs | resume <run-id> | rollback');
     console.error('Or: openboard agent billers <sync|status> [--biller <key>]');
   }
-  process.exit(1);
-} else {
-  console.error(`Unknown command: ${command}`);
-  console.error('Run "openboard --help" to see available commands.');
   process.exit(1);
 }

@@ -1,0 +1,105 @@
+{
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "kpis": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "field": {
+            "$ref": "#/properties/kpis/items/properties/label"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "count",
+              "sum",
+              "mean",
+              "min",
+              "max"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "field",
+          "op"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 12
+    },
+    "charts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "$ref": "#/properties/kpis/items/properties/label"
+          },
+          "field": {
+            "$ref": "#/properties/kpis/items/properties/label"
+          },
+          "op": {
+            "$ref": "#/properties/kpis/items/properties/op"
+          },
+          "groupBy": {
+            "$ref": "#/properties/kpis/items/properties/label"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "bar",
+              "column"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "field",
+          "op",
+          "groupBy",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "filters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/properties/kpis/items/properties/label"
+      },
+      "maxItems": 6
+    },
+    "columns": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "layoutTsx": {
+      "type": "string",
+      "maxLength": 4096
+    }
+  },
+  "required": [
+    "version",
+    "kpis",
+    "charts",
+    "filters",
+    "columns"
+  ],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

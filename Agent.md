@@ -1,5 +1,36 @@
 # Agent Automation Contract
 
+## Bring your own agent
+
+Generation and delivery are separate choices. Existing create/update use the configured provider and the existing local, hybrid, hybrid-local or remote delivery policy. External generation v1 always targets a local preview, independent of mode. It uses no provider, auth setup, downloads or fallback. The CLI lists both kinds of dashboard. External views have their own local registry, separate from the shared Vite project, TUI and deploy commands. Use distinct names because external selectors take priority in status and preview.
+
+```sh
+openboard agent prepare --data sales.csv --name Sales --json
+openboard agent apply --run "$RUN_ID" --artifact dashboard.json --json
+openboard agent preview --dashboard sales --json
+```
+
+Set RUN_ID to the prepare result's runId. Use [the packaged skill](skills/openboard/SKILL.md) and [example](skills/openboard/example.json) to create dashboard.json. Prepare returns a versioned schema, title, intent, column names, types, missing counts, row count and SHA-256 fingerprint. No row samples are returned. Review metadata before sharing it. Supply flat CSV, XLSX or JSON records up to 16 MiB and 100,000 rows, with at most 200 simple headers. Use up to 500 groups per chart. JSON artifacts are limited to 64 KiB.
+
+Apply parses a strict spec, compiles the optional JSX layout into an allowlisted React tree, renders server-side and checks the selected dashboard over loopback before atomically replacing the registry. It never evaluates artifact code. Arbitrary React code cannot be secured by static validation alone. Use only trusted local installations and trusted project directories. The registry at `$OPENBOARD_CONFIG_DIR/external/registry.json` (default root `~/.openboard`) holds **unencrypted snapshots of rows**, paths, artifact hashes and run history. Use a private config directory per data boundary. Treat the URL as private. The loopback server serves a snapshot of every external tab, with scripts disabled and no dashboard login.
+
+```sh
+openboard agent status --run "$RUN_ID" --json
+openboard agent resume "$RUN_ID" --json
+openboard agent prepare --dashboard sales --prompt "Show mean spend" --json
+openboard agent cancel --run "$PENDING_ID" --json
+openboard agent refresh --dashboard sales --json
+openboard agent status --dashboard sales --json
+```
+
+Each new prepare returns a new ID unless an identical idempotency key matches. Resume returns the saved contract. Apply errors leave the previous dashboard live. Correct the artifact and retry the same ID, or prepare again if the source or dashboard changed. Refresh reuses the spec without generation and skips identical content. Restart preview after changes.
+
+Preview runs in the foreground and emits one JSON object with url, dashboardSelector, health and pid after its HTTP check. Read stdout without waiting for exit. Stop with Ctrl+C or SIGTERM. Failures return success false, error and a nonzero exit. Provider-backed previews use the existing Vite app and its login. Select the indicated tab after login. The HTTP check does not verify login or browser paint.
+
+For MCP, launch `openboard agent mcp` over stdio from a dedicated approved data directory with a private config directory outside it. Use a trusted client and limit OS access to authorized files. The tools prepare, apply, preview, status, refresh and cancel share the external implementation. Use camelCase arguments, e.g. `{"name":"Sales","data":"sales.csv"}`. Paths must resolve inside the working directory. Closing stdin stops the server and its previews. Only use this with local clients authorized to see the dashboard metadata and preview.
+
+Provider runs record a heartbeat every ten seconds. Reading runs or resuming detects a dead owner or a lease older than two minutes as E_INTERRUPTED. A rolled-back, unverifiable or pre-upgrade artifact can return E_VALIDATION on resume. Inspect the board and rerun create or update as appropriate. A replay may use the configured provider.
+
 ## Quickstart (60 seconds)
 
 ```bash

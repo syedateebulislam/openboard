@@ -2,6 +2,18 @@
 
 This manual is for humans using the OpenBoardCLI terminal UI.
 
+## Bring your own agent
+
+Use your existing assistant to write [a dashboard spec](skills/openboard/example.json). This path needs no OpenBoard provider setup or login. Choose a dedicated private OPENBOARD_CONFIG_DIR. It stores the imported rows on disk in plaintext. Review the column names before sharing the prepare result.
+
+```sh
+openboard agent prepare --data sales.csv --name Sales --json
+openboard agent apply --run "$RUN_ID" --artifact dashboard.json --json
+openboard agent preview --dashboard sales --json
+```
+
+Replace RUN_ID with the ID from prepare. Open the returned URL locally and keep the command running. Stop with Ctrl+C. Anyone with access to this loopback URL can view all external tabs in this config directory. To update data, run `openboard agent refresh --dashboard sales --json` and restart preview. To change layout or schema, prepare with `--dashboard sales` and apply the new artifact. These local dashboards are excluded from deployment and the interactive dashboard list. See the [automation guide](Agent.md#bring-your-own-agent) for validation, cancellation, resume and MCP.
+
 ## What OpenBoardCLI Does
 
 OpenBoardCLI turns CSV/Excel/JSON data into a deployed analytics app. It creates one shared React app called the OpenBoardCLI workspace. Each dashboard you add becomes a tab in that app; tab composition is managed by OpenBoardCLI itself, so one change can never break another dashboard's tab.
