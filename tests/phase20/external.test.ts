@@ -10,6 +10,8 @@ import { model, profile, render, specSchema, validate } from '../../src/services
 import example from '../../skills/openboard/example.json';
 import schema from '../../skills/openboard/dashboard-v1.schema.json';
 import type { BoardConfig } from '../../src/types/board.js';
+import { formatMetric } from '../../templates/dashboard/src/ui/formatMetric.js';
+import { overlaps } from '../../src/services/project/Selectors.js';
 
 const amounts = [1299, 699, 310, 240];
 const rows = amounts.map((amount, i) => ({
@@ -87,5 +89,34 @@ describe('external dashboards', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('selector and display boundaries', () => {
+  it('protects selectors, titles, IDs and normalized aliases', () => {
+    const board = { title: 'Net Sales!', name: 'net-sales', id: 'board-123' };
+    for (const title of ['Net_Sales', 'NET---sales', 'Net Sales!', 'board 123']) {
+      expect(overlaps(board, { title })).toBe(true);
+    }
+    expect(overlaps(board, { title: 'Returns' })).toBe(false);
+  });
+  it.each([
+    [0.1 + 0.2, '0.3'],
+    [-0.1 - 0.2, '-0.3'],
+    [-0, '0'],
+    [0, '0'],
+    [4, '4'],
+    [1.23e-15, '1.23E-15'],
+    [1e22, '1E22'],
+    [Number.MAX_SAFE_INTEGER, '9007199254740991'],
+  ] as const)('formats %s without inventing units', (value, expected) => {
+    expect(formatMetric(value)).toBe(expected);
+  });
+  it('keeps the numeric model and formats the preview without float noise', () => {
+    const decimal = { ...board, rows: rows.slice(0, 2).map((r, i) => ({ ...r, amount: (i + 1) / 10 })) };
+    expect(model(decimal, [decimal]).metrics[0].value).toBe(0.1 + 0.2);
+    const html = render(decimal, [decimal]);
+    expect(html).toContain('<output>0.3</output>');
+    expect(html).not.toContain('0.30000000000000004');
   });
 });

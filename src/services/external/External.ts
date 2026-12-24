@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
+
 import { join, resolve, extname } from 'node:path';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, statSync, rmSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import {
   AGENT_DEFAULT_PROMPT,
@@ -12,10 +12,11 @@ import {
 import { SYSTEM_PROMPT, SYSTEM_PROMPT_LOW } from '../llm/prompts/systemPrompt.js';
 import { createBoardConfig } from '../../config/boardPresets.js';
 import { DataParserService } from '../data/DataParserService.js';
-import { ProjectLockService } from '../project/ProjectLockService.js';
+import { externalDir, lockSelectors, overlaps } from '../project/Selectors.js';
+import { BoardRegistryService } from '../project/BoardRegistryService.js';
 import { profile, render, specSchema, tags, validate, type View } from './Renderer.js';
 
-const dir = join(process.env.OPENBOARD_CONFIG_DIR ?? join(homedir(), '.openboard'), 'external');
+const dir = externalDir();
 const path = join(dir, 'registry.json');
 type Source = { file: string; fingerprint: string; fields: ReturnType<typeof profile>; rowCount: number };
 type Design = { category?: DashboardType; quality?: 'high' | 'low' };
@@ -29,9 +30,11 @@ type Run = Source &
     key?: string;
     status: 'awaiting_artifact' | 'cancelled' | 'succeeded';
     artifactHash?: string;
+    createdAt?: string;
+    updatedAt?: string;
   };
 type Board = View & Source & Design & { revision: string; runId: string; artifactHash: string };
-type State = { boards: Board[]; runs: Run[] };
+type State = { epoch?: string; boards: Board[]; runs: Run[] };
 export type Options = {
   dashboard?: string;
   name?: string;
@@ -39,6 +42,7 @@ export type Options = {
   quality?: string;
   data?: string;
   run?: string;
+  previewId?: string;
   prompt?: string;
   artifact?: string;
   idempotencyKey?: string;
@@ -48,8 +52,12 @@ function read(): State {
 }
 function save(state: State) {
   const temp = path + '.' + randomUUID();
-  writeFileSync(temp, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
-  renameSync(temp, path);
+  try {
+    writeFileSync(temp, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 const hash = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 function filePath(input: string, artifact = false) {
@@ -90,6 +98,79 @@ function summary(b: Board) {
 export function externalBoards() {
   return read().boards.map(summary);
 }
+
+export function externalRuns() {
+  const state = read();
+  return state.runs.map((r) => ({
+    runId: r.id,
+    dashboard: r.title,
+    dashboardSelector: r.selector,
+    generation: 'external',
+    action: r.base ? 'update' : 'create',
+    status: r.status,
+    createdAt: r.createdAt ?? null,
+    updatedAt: r.updatedAt ?? null,
+  }));
+}
+
+function checkName(state: State, identity: { selector: string; title: string }, except?: Run) {
+  if (new BoardRegistryService().listBoards().some((b) => overlaps(b, identity)))
+    throw Error('Selector belongs to a provider dashboard. Choose another name.');
+  if (state.boards.some((b) => overlaps(b, identity)))
+    throw Error('Already exists. Prepare with --dashboard to update');
+  if (
+    state.runs.some(
+      (r) =>
+        !r.base &&
+        r.status === 'awaiting_artifact' &&
+        r !== except &&
+        overlaps({ title: r.title, selector: r.selector }, identity),
+    )
+  )
+    throw Error('Selector reserved. Resume or cancel the pending run in agent runs.');
+}
+
+function resolveBoard(state: State, selector: string) {
+  if (selector.startsWith('external:')) return state.boards.find((b) => b.selector === selector.slice(9));
+  if (selector.startsWith('provider:')) return undefined;
+  const matches = state.boards.filter((b) => overlaps(b, { title: selector }));
+  if (
+    matches.length > 1 ||
+    (matches.length && new BoardRegistryService().listBoards().some((b) => overlaps(b, { title: selector })))
+  )
+    throw Error('Ambiguous dashboard. Use external:<slug> or provider:<id> from agent list.');
+  return matches[0];
+}
+export function isExternal(selector: string) {
+  return !!resolveBoard(read(), selector);
+}
+
+// Provider removal may involve an existing deployment. Do it first and
+// preserve local snapshots on failure. Report partial effects to the CLI.
+export async function removeDashboards(selector: string | undefined, removeProvider: () => Promise<void>) {
+  const lock = lockSelectors();
+  try {
+    const state = read();
+    const board = selector ? resolveBoard(state, selector) : undefined;
+    if (selector && !board) throw Error('Unknown external dashboard. Use agent list.');
+    const provider = !selector && new BoardRegistryService().listBoards().length > 0;
+    if (!provider && !state.boards.length && !state.runs.length) throw Error('No dashboards are registered.');
+    if (provider) {
+      await removeProvider();
+      if (new BoardRegistryService().listBoards().length) throw Error('Provider dashboards remain');
+    }
+    const remaining = board ? state.boards.filter((b) => b !== board) : [];
+    const runs = board ? state.runs.filter((r) => r.selector !== board.selector) : [];
+    if (state.boards.length || state.runs.length) save({ boards: remaining, runs, epoch: randomUUID() });
+    return {
+      removedExternal: state.boards.length - remaining.length,
+      removedExternalRuns: state.runs.length - runs.length,
+    };
+  } finally {
+    lock.release();
+  }
+}
+
 // Export only static package guidance. Never compose a provider request here:
 // the latter may contain prompt history, local filenames and sampled rows.
 export function designContract({ category, quality = 'high' }: Design) {
@@ -115,6 +196,9 @@ export function designContract({ category, quality = 'high' }: Design) {
 function describe(r: Run) {
   return {
     runId: r.id,
+    generation: 'external',
+    createdAt: r.createdAt ?? null,
+    updatedAt: r.updatedAt ?? null,
     status: r.status,
     dashboardSelector: r.selector,
     title: r.title,
@@ -136,6 +220,11 @@ function describe(r: Run) {
 // The preview holds one immutable snapshot. Only capability-prefixed GETs
 // can select registered views. Fixed assets are built from trusted templates
 // at package build time. Never resolve a request path on the filesystem.
+const previews = new Map<string, () => void>();
+export function closePreviews() {
+  for (const stop of previews.values()) stop();
+}
+
 async function serve(state: State, board: Board, keep: boolean) {
   const prefix = '/' + randomUUID() + '/';
   const base = new URL(
@@ -146,8 +235,35 @@ async function serve(state: State, board: Board, keep: boolean) {
     ['assets/app.js', { type: 'text/javascript', bytes: readFileSync(new URL('app.js', base)) }],
     ['assets/style.css', { type: 'text/css', bytes: readFileSync(new URL('style.css', base)) }],
   ]);
+  const previewId = randomUUID();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let stamp: string | undefined;
+  function stop() {
+    clearInterval(timer);
+    previews.delete(previewId);
+    server.close();
+    server.closeAllConnections();
+  }
+  // A deletion changes the epoch of the entire multi-tab snapshot.
+  // Recheck before serving bytes, even between periodic shutdown checks.
+  function valid() {
+    if (!keep) return true;
+    try {
+      const stat = statSync(path, { bigint: true });
+      const next = stat.ino + ':' + stat.ctimeNs;
+      if (stamp !== next && read().epoch !== state.epoch) return false;
+      stamp = next;
+      return true;
+    } catch {
+      return false;
+    }
+  }
   const server = createServer((req, res) => {
     try {
+      if (!valid()) {
+        stop();
+        return;
+      }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const target = state.boards.find((b) => url.pathname === prefix + b.selector);
       const asset = assets.get(url.pathname.slice(prefix.length));
@@ -211,16 +327,27 @@ async function serve(state: State, board: Board, keep: boolean) {
     throw error;
   }
   if (!keep) server.close();
-  return { url, health: 'ok', pid: process.pid, dashboardSelector: board.selector };
+  else {
+    timer = setInterval(() => {
+      if (!valid()) stop();
+    }, 500);
+    previews.set(previewId, stop);
+  }
+  return { previewId, url, health: 'ok', pid: process.pid, dashboardSelector: board.selector };
 }
 
 export async function external(action: string, o: Options, checkPath?: (file: string) => void) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = ProjectLockService.acquire(dir);
-  if (!lock.success) throw Error(lock.error);
+  if (action === 'stop_preview') {
+    const stop = previews.get(o.previewId ?? '');
+    if (!stop) throw Error('Unknown preview in this session');
+    stop();
+    return { previewId: o.previewId, status: 'stopped' };
+  }
+  const lock = lockSelectors();
   try {
-    const state = read(),
-      board = state.boards.find((b) => b.selector === o.dashboard);
+    const state = read();
+    if (o.run && o.dashboard) throw Error('Choose a run or dashboard, not both');
+    const board = o.dashboard ? resolveBoard(state, o.dashboard) : undefined;
     if (action === 'prepare') {
       if (o.dashboard && !board) throw Error('Unknown dashboard');
       if (o.dashboard && o.name) throw Error('Choose --name for create or --dashboard for update');
@@ -257,10 +384,12 @@ export async function external(action: string, o: Options, checkPath?: (file: st
           throw Error('Idempotency key conflict');
         return describe(existing);
       }
-      if (!board && state.boards.some((b) => b.selector === name))
-        throw Error('Already exists. Prepare with --dashboard to update');
+      if (!board) checkName(state, { selector: name, title });
+      const now = new Date().toISOString();
       const run: Run = {
         ...source,
+        createdAt: now,
+        updatedAt: now,
         category: category as DashboardType | undefined,
         quality,
         id: 'ext-' + randomUUID(),
@@ -300,9 +429,11 @@ export async function external(action: string, o: Options, checkPath?: (file: st
     const run = state.runs.find((r) => r.id === o.run);
     if (!run) throw Error('Unknown external run');
     checkPath?.(run.file);
+    if (action === 'resume' && run.status === 'cancelled') throw Error('Run cancelled. Prepare a new run.');
     if (action === 'status' || action === 'resume') return describe(run);
     if (action === 'cancel') {
       if (run.status === 'succeeded') throw Error('Already committed');
+      if (run.status !== 'cancelled') run.updatedAt = new Date().toISOString();
       run.status = 'cancelled';
       save(state);
       return describe(run);
@@ -323,6 +454,7 @@ export async function external(action: string, o: Options, checkPath?: (file: st
       return { ...summary(current), reused: true };
     }
     if (current?.revision !== run.base) throw Error('Dashboard changed. Prepare again');
+    if (!run.base) checkName(state, { selector: run.selector, title: run.title }, run);
     const { source, rows } = await load(run.file);
     if (source.fingerprint !== run.fingerprint) throw Error('Input changed. Prepare again');
     let input: unknown;
@@ -351,6 +483,7 @@ export async function external(action: string, o: Options, checkPath?: (file: st
     render(next, state.boards);
     await serve(state, next, false);
     if (hash(readFileSync(run.file)) !== run.fingerprint) throw Error('Input changed. Prepare again');
+    run.updatedAt = new Date().toISOString();
     run.status = 'succeeded';
     run.artifactHash = artifactHash;
     save(state);

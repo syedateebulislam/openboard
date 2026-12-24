@@ -33,6 +33,7 @@ function cli(args, ok = true) {
   try {
     out = execFileSync('openboard', ['agent', ...args.split(' '), '--json'], { cwd, env, encoding: 'utf8' });
   } catch (e) {
+    assert.notEqual(e.status, 0);
     out = e.stdout;
   }
   const result = JSON.parse(out);
@@ -75,6 +76,15 @@ apply(update.runId, { ...spec, layoutTsx: '<section><h2>Summary</h2><Charts/><Me
 const cancel = cli('prepare --dashboard csv');
 cli('cancel --run ' + cancel.runId);
 apply(cancel.runId, spec, false);
+assert.match(cli('resume ' + cancel.runId, false).error, /cancelled/);
+assert.equal(cli('status --run ' + cancel.runId).status, 'cancelled');
+const history = cli('runs');
+assert.equal(history.summary.total, 6);
+assert.equal(history.summary.succeeded, 5);
+assert.equal(history.summary.cancelled, 1);
+assert(
+  history.runs.every((r) => r.generation === 'external' && r.dashboardSelector && r.createdAt && r.updatedAt),
+);
 put('sales.csv', csv);
 assert.equal(cli('refresh --dashboard csv').reused, true);
 const stale = cli('prepare --dashboard csv');
@@ -83,6 +93,9 @@ apply(stale.runId, spec, false);
 cli('refresh --dashboard csv', false);
 put('sales.csv', csv.replace('1299', '1300'));
 cli('refresh --dashboard csv');
+put('decimal.csv', 'merchant,category,amount\nShop,Net,0.1\nShop,Net,0.2\n');
+const decimal = cli('prepare --name Decimal --data decimal.csv');
+apply(decimal.runId, spec);
 const p = spawn('openboard', ['agent', 'preview', '--dashboard', 'csv', '--json'], { cwd, env });
 let browser;
 try {
@@ -118,7 +131,34 @@ try {
   }
   assert(requests.every((origin) => origin === new URL(url).origin));
   assert.equal((await fetch(new URL('/assets/app.js', url))).status, 404);
-  console.log('browser, retry, update, cancellation, refresh passed');
+  const decimalUrl = new URL('./decimal', url);
+  assert(!(await (await fetch(decimalUrl)).text()).includes('0.30000000000000004'));
+  await page.goto(decimalUrl.href);
+  const bar = page.locator('.recharts-bar-rectangle path').first();
+  await bar.waitFor();
+  assert.deepEqual(await page.locator('output').allTextContents(), ['0.3', '2']);
+  await page.locator('details summary').click();
+  assert.equal(await page.locator('.data-table td').first().innerText(), '0.3');
+  await bar.hover();
+  await page.locator('.recharts-tooltip-item-value').waitFor();
+  assert.equal(await page.locator('.recharts-tooltip-item-value').first().innerText(), '0.3');
+  if (process.env.OPENBOARD_QA_CAPTURE)
+    await page.screenshot({ fullPage: true, path: join(process.env.OPENBOARD_QA_CAPTURE, 'decimals.png') });
+  assert.equal(cli('remove --dashboard external:decimal').removedExternal, 1);
+  await assert.rejects(fetch(url));
+  assert.equal(cli('list').dashboards.length, 4);
+  cli('status --run ' + decimal.runId, false);
+  cli('remove --all --dashboard external:csv', false);
+  assert.equal(cli('remove --all').removedExternal, 4);
+  assert.equal(cli('list').dashboards.length, 0);
+  assert.equal(cli('runs').summary.total, 0);
+  const registry = JSON.parse(readFileSync(join(cwd, 'config/external/registry.json')));
+  assert.deepEqual([registry.boards, registry.runs], [[], []]);
+  assert.equal(readFileSync(join(cwd, 'sales.csv'), 'utf8'), csv.replace('1299', '1300'));
+  cli('remove --all', false);
+  console.log(
+    'Browser decimal KPI, table, tooltip, retry, update, cancellation, refresh, URL revocation and local removal passed',
+  );
 } finally {
   p.kill();
   await browser?.close();

@@ -1,3 +1,4 @@
+import { formatMetric, displayNumber } from '../../../templates/dashboard/src/ui/formatMetric.js';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseExpression } from '@babel/parser';
@@ -161,7 +162,7 @@ export function model(view: View, boards: View[], query = new URLSearchParams())
 // close the template or supply script markup.
 export function render(view: View, boards: View[], query = new URLSearchParams()) {
   const data = model(view, boards, query);
-  const json = JSON.stringify(data);
+  const json = JSON.stringify(data, (_, v) => (typeof v === 'number' ? displayNumber(v) : v));
   const document = renderToStaticMarkup(
     <html lang="en">
       <head>
@@ -175,7 +176,7 @@ export function render(view: View, boards: View[], query = new URLSearchParams()
           <h2>{view.title}</h2>
           {data.metrics.map((m, i) => (
             <p key={i}>
-              {m.label} <output>{m.value}</output>
+              {m.label} <output>{formatMetric(m.value)}</output>
             </p>
           ))}
           {data.charts.map((c, i) => (
@@ -183,7 +184,7 @@ export function render(view: View, boards: View[], query = new URLSearchParams()
               <h3>{c.label}</h3>
               {c.data.map((d, j) => (
                 <p key={j}>
-                  {d.name} {d.value}
+                  {d.name} {formatMetric(d.value)}
                 </p>
               ))}
             </section>

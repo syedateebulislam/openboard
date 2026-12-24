@@ -1,7 +1,15 @@
 // Run against an installed CLI on PATH, in a disposable test install.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import {
+  mkdtempSync,
+  writeFileSync,
+  mkdirSync,
+  existsSync,
+  readFileSync,
+  unlinkSync,
+  copyFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -14,11 +22,16 @@ writeFileSync(
   data,
   'merchant,category,amount\nShop,Shopping,1299\nShop,Shopping,699\nTaxi,Rides,310\nTaxi,Rides,240\n',
 );
+let gate;
 let hang = false,
   started;
 const server = createServer(async (req, res) => {
   let text = '';
   for await (const chunk of req) text += chunk;
+  if (gate) {
+    started();
+    await gate;
+  }
   if (hang) {
     started();
     return;
@@ -128,6 +141,31 @@ try {
   console.log(resumed);
   assert.equal(resumed.success, false);
   assert.equal((await cli('list')).dashboards.length, 0);
+  // Prepare while the other process is already generating. The final
+  // provider registration must reject the reservation and roll back.
+  let release;
+  gate = new Promise((ok) => {
+    release = ok;
+  });
+  const ready = new Promise((ok) => {
+    started = ok;
+  });
+  const racing = start(args);
+  await Promise.race([
+    ready,
+    racing.result.then((r) => {
+      throw Error(JSON.stringify(r));
+    }),
+  ]);
+  const reserved = await cli('prepare', '--name', 'Sales!', '--data', data);
+  release();
+  gate = undefined;
+  const rejected = await racing.result;
+  assert.equal(rejected.success, false);
+  assert.match(rejected.error, /reserved/);
+  assert.equal((await cli('list')).dashboards.length, 0);
+  await cli('cancel', '--run', reserved.runId);
+  console.log('Provider registration race rejected and rolled back');
   const made = await cli(...args);
   console.log(made);
   assert(existsSync(join(made.projectDir, 'src/components/SalesDashboard.tsx')));
@@ -152,6 +190,43 @@ try {
   await new Promise((ok) => setTimeout(ok, 500));
   await assert.rejects(fetch(url, { signal: AbortSignal.timeout(2000) }));
   console.log('Preview stopped');
+  const prep = ['prepare', '--data', data, '--name'];
+  for (const name of ['Sales', 'SALES!', made.boardId ?? (await cli('list')).dashboards[0].id])
+    assert.equal((await start([...prep, name]).result).success, false);
+  const local = await cli(...prep, 'Other Sales');
+  const artifact = join(dir, 'spec.json');
+  copyFileSync(new URL('../../skills/openboard/example.json', import.meta.url), artifact);
+  await cli('apply', '--run', local.runId, '--artifact', artifact);
+  assert.equal((await start(['create', '--data', data, '--name', 'OTHER_SALES']).result).success, false);
+  // Reconstruct an earlier ambiguous config without generating another board.
+  const path = join(dir, 'external', 'registry.json');
+  const state = JSON.parse(readFileSync(path));
+  for (const item of [...state.boards, ...state.runs]) {
+    item.selector = 'sales';
+    item.title = 'Sales';
+    delete item.createdAt;
+    delete item.updatedAt;
+  }
+  writeFileSync(path, JSON.stringify(state));
+  for (const action of ['status', 'update', 'preview', 'rollback'])
+    assert.match((await start([action, '--dashboard', 'sales']).result).error, /Ambiguous/);
+  const list = (await cli('list')).dashboards;
+  assert.equal(list.length, 2);
+  assert.equal(new Set(list.map((b) => b.dashboardSelector)).size, 2);
+  for (const item of list)
+    assert.equal((await cli('status', '--dashboard', item.qualifiedSelector)).generation, item.generation);
+  const lock = join(made.projectDir, '.openboard.lock');
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }), {
+    flag: 'wx',
+  });
+  assert.equal((await start(['remove', '--all']).result).success, false);
+  assert.equal((await cli('list')).dashboards.length, 2);
+  unlinkSync(lock);
+  assert.equal((await cli('remove', '--all')).removedExternal, 1);
+  assert.equal((await cli('list')).dashboards.length, 0);
+  assert.equal(JSON.parse(readFileSync(path)).runs.length, 0);
+  assert(existsSync(data));
+  console.log('Mixed aliases, qualified legacy lookup, locked failure and remove-all passed');
 } finally {
   preview?.proc.kill();
   await browser?.close();

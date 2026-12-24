@@ -1,3 +1,4 @@
+import { assertProviderAvailable } from './Selectors.js';
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { normalizeUserPath } from '../../utils/pathNormalizer.js';
@@ -297,7 +298,8 @@ export class DashboardUpdateService {
   }
 
   findBoard(selector: string): BoardConfig | undefined {
-    return this.listBoards().find((board) => matchesBoard(board, selector));
+    const boards = this.listBoards();
+    return boards.find(board => board.id === selector) ?? boards.find(board => matchesBoard(board, selector));
   }
 
   listRuns(limit = 20): RunRecord[] {
@@ -361,6 +363,7 @@ export class DashboardUpdateService {
         };
       }
 
+      assertProviderAvailable(boardName);
       const board: BoardConfig = {
         id: `board-${randomUUID()}`,
         name: boardName.name,
@@ -1836,7 +1839,14 @@ Requirements:
     if (run && (run.action === 'create' || run.action === 'update')) {
       run.artifactHash = artifactHash(projectDir, writtenFiles);
     }
-    if (run?.action === 'create') this.registry.upsertBoard(board);
+    if (run?.action === 'create') {
+      try {
+        this.registry.upsertBoard(board);
+      } catch (error) {
+        await this.rollbackWorkspaceMutation(projectDir, reporter);
+        return this.failure(run, { board }, error instanceof Error ? error.message : String(error));
+      }
+    }
     this.pendingMutations.delete(resolve(projectDir));
 
     // Mode contract: only the deploying modes publish. The preview-only

@@ -38,7 +38,7 @@ try {
   });
   p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const { tools } = await rpc('tools/list');
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 7);
   assert(tools.every((t) => t.inputSchema.type === 'object' && t.outputSchema.type === 'object'));
   const { runId: run, contract } = await tool('prepare', {
     data: 'sales.csv',
@@ -50,8 +50,10 @@ try {
   assert.equal(contract.design.quality, 'low');
   assert.equal((await tool('status', { run })).status, 'awaiting_artifact');
   const { dashboardSelector: dashboard } = await tool('apply', { run, artifact: 'spec.json' });
-  const { url } = await tool('preview', { dashboard });
+  const { url, previewId } = await tool('preview', { dashboard });
   assert((await (await fetch(url)).text()).includes('<output>2548</output>'));
+  assert.equal((await tool('stop_preview', { previewId })).status, 'stopped');
+  await assert.rejects(fetch(url));
   assert((await tool('refresh', { dashboard })).reused);
   const update = await tool('prepare', { dashboard });
   assert.equal((await tool('cancel', { run: update.runId })).status, 'cancelled');

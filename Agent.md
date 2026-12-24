@@ -2,7 +2,7 @@
 
 ## Bring your own agent
 
-Generation and delivery are separate choices. Existing create/update use the configured provider and the existing local, hybrid, hybrid-local or remote delivery policy. External generation v1 always targets a local preview, independent of mode. It uses no provider, auth setup, downloads or fallback. The CLI lists both kinds of dashboard. External views have their own local registry, separate from the shared Vite project, TUI and deploy commands. Use distinct names because external selectors take priority in status and preview.
+Generation and delivery are separate choices. Existing create/update use the configured provider and the existing local, hybrid, hybrid-local or remote delivery policy. External generation v1 always targets a local preview, independent of mode. It uses no provider, auth setup, downloads or fallback. The CLI lists both kinds of dashboard. External views have their own local registry, separate from the shared Vite project, TUI and deploy commands. Names, slugs and aliases share one namespace. A pending external create reserves its selector until apply or cancellation. Competing registrations check again under the config lock. Retry a busy operation after the other writer finishes. For older collisions use the qualifiedSelector from `agent list --json`, either `external:<slug>` or `provider:<id>`. Ambiguous lookups fail. Provider update and rollback cannot target external dashboards.
 
 ```sh
 openboard agent prepare --data sales.csv --name Sales --type finance --quality high --json
@@ -16,7 +16,7 @@ Use the optional `--type` and `--quality high|low` flags (MCP fields `type` and 
 
 Apply validates the spec and interprets the optional JSX layout into a closed tree. The CLI sends aggregate results and filter choices to the packaged Vite build of the actual template shell. It checks the selected dashboard and both static assets over loopback before atomically replacing the registry. It never evaluates artifact code. Arbitrary React code cannot be secured by static validation alone. Use only trusted local installations and trusted project directories. The registry at `$OPENBOARD_CONFIG_DIR/external/registry.json` (default root `~/.openboard`) holds **unencrypted snapshots of rows**, paths, artifact hashes and run history. Use a private config directory per data boundary. Treat the URL as private. The loopback server serves a snapshot of every external tab, with a private capability URL and no dashboard login. Only the bundled script is served. Browser connections and inline scripts are blocked by the content security policy. Filter selections appear in the local URL.
 
-Both entry points use DashboardShell, DashboardTabs, DashboardHeader, the shared theme and CSS, and can use the same MetricCard and ChartCard from `src/ui/SpecWidgets.tsx`. Native authenticated apps retain the login and protected row hooks. External previews show Local preview, group tabs by the same category mapping and display signed Recharts bars. V1 has no generated master overview, narrative insights, arbitrary row tables, custom dependencies or deployment. Run `npm run build` before exercising the packaged preview.
+Both entry points use DashboardShell, DashboardTabs, DashboardHeader, the shared theme and CSS, and can use the same MetricCard and ChartCard from `src/ui/SpecWidgets.tsx`. Native authenticated apps retain the login and protected row hooks. External previews show Local preview, group tabs by the same category mapping and display signed Recharts bars. V1 has no generated master overview, narrative insights, arbitrary row tables, custom dependencies or deployment. Metrics, tables and tooltips use ungrouped en-US decimals, safe integers and up to 15 significant digits for fractional values, with scientific notation for extremes. Arithmetic uses JavaScript numbers. Put verified units in labels and keep currencies separate. Run `npm run build` before exercising the packaged preview.
 
 ```sh
 openboard agent status --run "$RUN_ID" --json
@@ -27,11 +27,11 @@ openboard agent refresh --dashboard sales --json
 openboard agent status --dashboard sales --json
 ```
 
-Each new prepare returns a new ID unless an identical idempotency key matches. Resume returns the saved contract. Apply errors leave the previous dashboard live. Correct the artifact and retry the same ID, or prepare again if the source or dashboard changed. Refresh reuses the spec without generation and skips identical content. Restart preview after changes.
+Use `agent runs --json` for all retained provider and external runs and combined counts. External create and update runs move from awaiting_artifact to succeeded or cancelled. Validation failures stay retryable. Older entries with unknown timestamps show null. Repeat prepare with the same idempotency key and inputs to recover its run. Resume returns the saved contract. Cancelled runs remain inspectable with status, but resume and apply fail with nonzero exit. Use a new key to start again. Apply errors leave the previous dashboard live. Correct the artifact and retry the same ID, or cancel the pending run and prepare again if the source or dashboard changed. Refresh reuses the spec without generation and skips identical content. Restart preview after changes.
 
 Preview runs in the foreground and emits one JSON object with url, dashboardSelector, health and pid after its HTTP check. Read stdout without waiting for exit. Stop with Ctrl+C or SIGTERM. Failures return success false, error and a nonzero exit. Provider-backed previews use the existing Vite app and its login. Select the indicated tab after login. The HTTP check does not verify login or browser paint.
 
-For MCP, launch `openboard agent mcp` over stdio from a dedicated approved data directory with a private config directory outside it. Use a trusted client and limit OS access to authorized files. The tools prepare, apply, preview, status, refresh and cancel share the external implementation. Use camelCase arguments, e.g. `{"name":"Sales","data":"sales.csv"}`. Paths must resolve inside the working directory. Closing stdin stops the server and its previews. Only use this with local clients authorized to see the dashboard metadata and preview.
+For MCP, launch `openboard agent mcp` over stdio from a dedicated approved data directory with a private config directory outside it. Use a trusted client and limit OS access to authorized files. The tools prepare, apply, preview, stop_preview, status, refresh and cancel share the external implementation. Each preview returns a session-specific previewId. Call `stop_preview` with `{"previewId":"..."}` to close just that listener. Unknown or stopped IDs fail. There is no MCP deletion tool. Use camelCase arguments, e.g. `{"name":"Sales","data":"sales.csv"}`. Paths must resolve inside the working directory. Closing stdin stops the server and its previews. Only use this with local clients authorized to see the dashboard metadata and preview.
 
 Provider runs record a heartbeat every ten seconds. Reading runs or resuming detects a dead owner or a lease older than two minutes as E_INTERRUPTED. A rolled-back, unverifiable or pre-upgrade artifact can return E_VALIDATION on resume. Inspect the board and rerun create or update as appropriate. A replay may use the configured provider.
 
@@ -343,15 +343,18 @@ openboard agent update --all --prompt "Add a footer showing the last data refres
 
 Each dashboard is regenerated from its own linked data with the same prompt; dashboards with no linked data source are skipped. Equivalent non-agent form: `openboard update --all --prompt "..."`.
 
-## Remove All Dashboards
+## Remove dashboards
 
-Remove every dashboard at once. The generated app is reset to the empty OpenBoardCLI shell (auth, brand logo, and theme toggle preserved), all dashboard components + protected data are deleted, the registry is cleared, and the app is redeployed once. The workspace folder and GitHub/Vercel project are kept.
+Only after explicit deletion approval, use one of these commands.
 
 ```bash
+openboard agent remove --dashboard external:sales --json
 openboard agent remove --all --json
 ```
 
-`--all` is required — there is no single-dashboard `agent remove` (use the TUI for that, or it stays a deliberate bulk-only operation).
+The first deletes only that local snapshot, stored spec and associated external runs. The second removes both registries' dashboards and all external runs, including pending ones. Original input and artifact files remain. Deletion rewrites the plaintext registry, without secure disk erasure or clearing previously loaded pages. It invalidates every external preview in this config because every URL can access every external tab. Stop supervised previews before removal.
+
+External-only removal needs no provider. Mixed removal resets the provider app first, including protected data and generated components, and follows the existing mode's build and deploy policy. Workspace and hosting projects remain. This is not a transaction across registries. Failure exits nonzero and may leave partial provider changes. Inspect `agent list --json` and the error before retrying. Provider failure retains external snapshots.
 
 ## Refresh From Saved Prompt History
 
@@ -396,7 +399,7 @@ Pass `--idempotency-key <key>` to `agent create`. If a previous run with the sam
 
 ## Resume
 
-Every create/update run persists state under `~/.openboard/runs/`. If a run fails after generation succeeded (e.g. build or deploy failed), resume re-runs only the build → push → deploy → verify tail — no LLM cost:
+Every provider create/update run persists state under `~/.openboard/runs/`. Resume can reuse a verified artifact after generation. A rollback or missing artifact may require a new create or update.
 
 ```bash
 openboard agent runs --json                # find the failed runId

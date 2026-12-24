@@ -58,6 +58,7 @@ const SHELL_SYNC_FILES = [
   'src/components/HeaderLinks.tsx',
   'src/components/InsightCard.tsx',
   'src/ui/SpecWidgets.tsx',
+  'src/ui/formatMetric.ts',
   'src/components/LoginPage.tsx',
   'src/components/ThemeToggle.tsx',
   'src/hooks/useAllDashboardsData.ts',

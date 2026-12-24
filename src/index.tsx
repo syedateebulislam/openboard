@@ -28,7 +28,8 @@ const cli = meow(`
                      create | onboard   Create dashboard from a data file
                      update             Update a dashboard with a prompt
                      update --all       Modify every dashboard with one prompt
-                     remove --all       Remove every dashboard (empty the app)
+                     remove --all       Remove provider and external dashboards
+                     remove --dashboard external:<slug>   Delete one local snapshot
                      list               List registered dashboards
                      status             Show one dashboard's status
                      runs               List recent pipeline runs
@@ -314,6 +315,7 @@ function boardStatus(board: BoardConfig) {
   );
   return {
     id: board.id,
+    generation: 'provider',
     dashboard: board.title,
     dashboardSelector: board.name,
     type: board.type,
@@ -340,6 +342,7 @@ if (!command || command === 'start') {
   // Render the TUI
   render(React.createElement(App));
 } else if (command === 'update') {
+  if (cli.flags.dashboard) await handleLocalAgent('update');
   const service = makeService();
   const onProgress = lineProgress; // progress flows through the pipeline sink
 
@@ -415,6 +418,7 @@ if (!command || command === 'start') {
   }
   process.exit(0);
 } else if (command === 'rollback') {
+  if (cli.flags.dashboard) await handleLocalAgent('rollback');
   const service = makeService();
   const dashboard = cli.flags.dashboard;
   if (!dashboard) {
@@ -453,36 +457,81 @@ async function handleLocalAgent(action: string) {
     return true;
   }
   const run = cli.flags.run ?? cli.input[2];
-  if (!['prepare', 'apply', 'cancel', 'refresh', 'preview', 'status'].includes(action)
-    && !(action === 'resume' && run?.startsWith('ext-'))) return false;
-  const { external, externalBoards } = await import('./services/external/External.js');
+  if (
+    !['prepare', 'apply', 'cancel', 'refresh', 'preview', 'status', 'update', 'rollback'].includes(action) &&
+    !(action === 'resume' && run?.startsWith('ext-'))
+  )
+    return false;
+  const { external, isExternal } = await import('./services/external/External.js');
   const selector = cli.flags.dashboard;
   try {
+    if (run && selector) throw Error('Choose either a run or a dashboard');
     if (action === 'status' && run?.startsWith('run-')) {
-      const record = makeService().listRuns(100).find(entry => entry.runId === run);
+      const record = makeService()
+        .listRuns(Number.MAX_SAFE_INTEGER)
+        .find((entry) => entry.runId === run);
       if (!record) throw Error('Unknown run');
-      printJson({ success: true, action, runId: run, status: record.status, currentPhase: record.currentPhase,
-        dashboardSelector: record.boardName, errorCode: record.errorCode, error: record.error });
+      printJson({
+        success: true,
+        action,
+        runId: run,
+        generation: 'provider',
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        status: record.status,
+        currentPhase: record.currentPhase,
+        dashboardSelector: record.boardName,
+        errorCode: record.errorCode,
+        error: record.error,
+      });
       return true;
     }
-    const local = selector && ['preview', 'status'].includes(action) &&
-      externalBoards().some(board => board.dashboardSelector === selector);
+    const local = selector && isExternal(selector);
+    if (selector?.startsWith('external:') && !local) throw Error('Unknown external dashboard');
+    if (selector?.startsWith('provider:')) {
+      const provider = makeService()
+        .listBoards()
+        .find((b) => b.id === selector.slice(9));
+      if (!provider) throw Error('Unknown provider id. Check agent list.');
+      cli.flags.dashboard = provider.id;
+    }
+    if (action === 'update' || action === 'rollback') {
+      if (local) throw Error('For external updates use prepare --dashboard and apply. Rollback is unavailable.');
+      return false;
+    }
     if (action === 'status' && !run && !local) return false;
     if (action === 'preview' && !local) {
-      const board = selector && makeService().findBoard(selector);
-      if (!board || !board.components.some(file => file.endsWith('.tsx') && existsSync(join(board.outputDir, 'src', file)))) throw Error('No ready dashboard for this selector');
+      const board = cli.flags.dashboard && makeService().findBoard(cli.flags.dashboard);
+      if (
+        !board ||
+        !board.components.some((file) => file.endsWith('.tsx') && existsSync(join(board.outputDir, 'src', file)))
+      )
+        throw Error('No ready dashboard for this selector');
       const { PreviewService } = await import('./services/deploy/PreviewService.js');
-      const result = await PreviewService.start(board.outputDir, 5173, line => console.error(line));
+      const result = await PreviewService.start(board.outputDir, 5173, (line) => console.error(line));
       if (!result.url || !(await fetch(result.url)).ok) throw Error(result.error ?? 'Preview unavailable');
-      printJson({ success: true, action, url: result.url, dashboardSelector: board.name, health: 'ok', pid: process.pid });
+      printJson({
+        success: true,
+        action,
+        url: result.url,
+        dashboardSelector: board.name,
+        health: 'ok',
+        pid: process.pid,
+      });
     } else {
       const result = await external(action, { ...cli.flags, run });
       printJson({ success: true, action, ...result });
     }
   } catch (error) {
-    printJson({ success: false, action, runId: run, errorCode: 'E_VALIDATION', error: error instanceof Error ? error.message : String(error) });
+    printJson({
+      success: false,
+      action,
+      runId: run,
+      errorCode: 'E_VALIDATION',
+      error: error instanceof Error ? error.message : String(error),
+    });
     process.exitCode = 1;
-    if (action === 'preview') process.exit(1);
+    if (['preview', 'update', 'rollback'].includes(action)) process.exit(1);
   }
   return true;
 }
@@ -735,45 +784,72 @@ async function providerCommand(action: string) {
   }
 
   if (action === 'remove') {
-    if (!cli.flags.all) {
-      const error = 'Missing required --all for agent remove (removes every dashboard).';
-      if (jsonMode) printJson({ success: false, action: 'remove-all', error, errorCode: 'E_VALIDATION' });
-      else console.error(error);
+    const selector = cli.flags.dashboard;
+    const actionName = selector ? 'remove' : 'remove-all';
+    const { removeDashboards } = await import('./services/external/External.js');
+    let providerResult: Awaited<ReturnType<typeof service.removeAllDashboards>> | undefined;
+    try {
+      if (selector !== undefined ? cli.flags.all || !selector.startsWith('external:') : !cli.flags.all)
+        throw Error('Specify --all or --dashboard external:<slug> for one external dashboard.');
+      const removed = await removeDashboards(selector, async () => {
+        providerResult = await service.removeAllDashboards(onProgress);
+        if (!providerResult.success) throw Error(providerResult.error ?? 'Provider removal failed');
+      });
+      if (jsonMode)
+        printJson({
+          ...(providerResult ? successPayload('remove-all', providerResult) : { success: true, action: actionName }),
+          ...removed,
+        });
+      else console.log(selector ? 'Removed external dashboard.' : 'Removed all dashboards.');
+    } catch (error) {
+      const message =
+        (error instanceof Error ? error.message : String(error)) +
+        (providerResult ? ' Provider changes may have completed. Inspect agent list before retrying.' : '');
+      if (jsonMode)
+        printJson({
+          success: false,
+          action: actionName,
+          errorCode: providerResult?.errorCode ?? 'E_VALIDATION',
+          error: message,
+          providerRemovalSucceeded: providerResult?.success,
+        });
+      else console.error(message);
       process.exit(1);
-    }
-    const removeResult = await service.removeAllDashboards(onProgress);
-    if (!removeResult.success) {
-      if (jsonMode) printJson(failurePayload('remove-all', removeResult));
-      else console.error(`Agent remove-all failed: ${removeResult.error}`);
-      process.exit(1);
-    }
-    if (jsonMode) printJson(successPayload('remove-all', removeResult));
-    else {
-      console.log('Removed all dashboards. The generated app now shows the empty OpenBoardCLI shell.');
-      if (removeResult.deployUrl) console.log(`Deployment: ${removeResult.deployUrl}`);
     }
     process.exit(0);
   }
 
   if (action === 'list') {
     const { externalBoards } = await import('./services/external/External.js');
-    const localBoards = externalBoards();
+    const { overlaps } = await import('./services/project/Selectors.js');
     const boards = service.listBoards();
+    const locals = externalBoards();
+    const localBoards = locals.map((b) => {
+      const qualifiedSelector = 'external:' + b.dashboardSelector;
+      const conflict = boards.some((p) => overlaps(p, { title: b.dashboard, selector: b.dashboardSelector }));
+      return { ...b, qualifiedSelector, dashboardSelector: conflict ? qualifiedSelector : b.dashboardSelector };
+    });
+    const providers = boards.map((board) => {
+      const qualifiedSelector = 'provider:' + board.id;
+      const conflict = locals.some((b) => overlaps(board, { title: b.dashboard, selector: b.dashboardSelector }));
+      return { ...boardStatus(board), qualifiedSelector, dashboardSelector: conflict ? qualifiedSelector : board.name };
+    });
     if (!jsonMode) for (const board of localBoards) console.log(board.dashboardSelector, board.dashboard, 'external');
     if (jsonMode) {
       printJson({
         success: true,
         action: 'list',
-        dashboards: [...boards.map((board) => boardStatus(board)), ...localBoards],
+        dashboards: [...providers, ...localBoards],
       });
     } else {
       if (boards.length + localBoards.length === 0) {
         console.log('No dashboards registered.');
       }
-      for (const board of boards) {
-        const status = boardStatus(board);
-        console.log(`${board.name}  "${board.title}"  ${board.type}${status.dataStale ? '  [data changed since last generation]' : ''}`);
-        if (board.deployUrl) console.log(`  ${board.deployUrl}`);
+      for (const status of providers) {
+        console.log(
+          `${status.dashboardSelector}  "${status.dashboard}"  ${status.type}${status.dataStale ? '  [data changed since last generation]' : ''}`,
+        );
+        if (status.deployUrl) console.log(`  ${status.deployUrl}`);
       }
     }
     process.exit(0);
@@ -811,30 +887,49 @@ async function providerCommand(action: string) {
   }
 
   if (action === 'runs') {
-    const runs = service.listRuns(20);
-    if (jsonMode) {
-      printJson({
-        success: true,
-        action: 'runs',
-        summary: service.runSummary(),
-        runs: runs.map((run) => ({
-          runId: run.runId,
-          action: run.action,
-          status: run.status,
-          currentPhase: run.currentPhase,
-          dashboard: run.boardTitle,
-          dashboardSelector: run.boardName,
-          createdAt: run.createdAt,
-          error: run.error,
-          errorCode: run.errorCode,
-          tokenUsage: run.tokenUsage,
-        })),
-      });
-    } else {
-      if (runs.length === 0) console.log('No recorded runs.');
-      for (const run of runs) {
-        console.log(`${run.runId}  ${run.action}  ${run.status}${run.currentPhase ? `  [${run.currentPhase}]` : ''}  ${run.boardName ?? ''}`);
-        if (run.error) console.log(`  ${run.errorCode ?? ''} ${run.error}`);
+    const { externalRuns } = await import('./services/external/External.js');
+    const providers = service.listRuns(Number.MAX_SAFE_INTEGER);
+    const runs = [
+      ...externalRuns(),
+      ...providers.map((run) => ({
+        generation: 'provider',
+        runId: run.runId,
+        action: run.action,
+        status: run.status,
+        currentPhase: run.currentPhase,
+        dashboard: run.boardTitle,
+        dashboardSelector: run.boardName,
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt,
+        error: run.error,
+        errorCode: run.errorCode,
+        tokenUsage: run.tokenUsage,
+      })),
+    ].sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+    const summary = {
+      total: runs.length,
+      succeeded: 0,
+      failed: 0,
+      running: 0,
+      cancelled: 0,
+      awaiting_artifact: 0,
+      failuresByPhase: {} as Record<string, number>,
+      totalTokens: 0,
+    };
+    for (const r of runs) summary[r.status]++;
+    for (const r of providers) {
+      if (r.status === 'failed') {
+        const phase = r.currentPhase ?? 'unknown';
+        summary.failuresByPhase[phase] = (summary.failuresByPhase[phase] ?? 0) + 1;
+      }
+      if (r.tokenUsage) summary.totalTokens += r.tokenUsage.promptTokens + r.tokenUsage.completionTokens;
+    }
+    if (jsonMode) printJson({ success: true, action: 'runs', summary, runs });
+    else {
+      if (!runs.length) console.log('No recorded runs.');
+      for (const r of runs) {
+        console.log(r.runId, r.generation, r.action, r.status, r.dashboardSelector ?? '');
+        if ('error' in r && r.error) console.log(r.errorCode ?? '', r.error);
       }
     }
     process.exit(0);

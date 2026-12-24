@@ -1,3 +1,4 @@
+import { formatMetric } from './formatMetric';
 import { BarChart, Bar, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
 export function MetricCard({ label, value }: { label: string; value: number }) {
@@ -5,7 +6,7 @@ export function MetricCard({ label, value }: { label: string; value: number }) {
     <article className="card kpi-card">
       <span className="kpi-label">{label}</span>
       <output className="kpi-value" style={{ overflowWrap: 'anywhere' }}>
-        {value}
+        {formatMetric(value)}
       </output>
     </article>
   );
@@ -49,6 +50,7 @@ export function ChartCard({ label, type, data }: ChartProps) {
                   {horizontal ? <XAxis {...numeric} /> : <XAxis {...category} minTickGap={14} />}
                   {horizontal ? <YAxis {...category} width={100} /> : <YAxis {...numeric} width={50} />}
                   <Tooltip
+                    formatter={(value) => formatMetric(Number(value))}
                     cursor={{ fill: 'var(--accent-tint)' }}
                     contentStyle={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
                     itemStyle={{ color: 'var(--text-primary)' }}
@@ -71,7 +73,7 @@ export function ChartCard({ label, type, data }: ChartProps) {
                 {data.map(({ name, value }, i) => (
                   <tr key={i}>
                     <th scope="row">{name}</th>
-                    <td>{value}</td>
+                    <td>{formatMetric(value)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
-import { external } from './External.js';
+import { closePreviews, external } from './External.js';
 
 const text = z.string().min(1).max(1024);
 const run = z.object({ run: text }).strict();
@@ -13,7 +13,7 @@ const inputs = {
     .object({
       name: text.optional(),
       type: text.optional(),
-      quality: z.enum(['high','low']).optional(),
+      quality: z.enum(['high', 'low']).optional(),
       dashboard: text.optional(),
       data: text.optional(),
       prompt: text.optional(),
@@ -22,6 +22,7 @@ const inputs = {
     .strict(),
   apply: run.extend({ artifact: text }),
   preview: dashboard,
+  stop_preview: z.object({ previewId: text }).strict(),
   status: z.object({ dashboard: text.optional(), run: text.optional() }).strict(),
   refresh: dashboard,
   cancel: run,
@@ -33,6 +34,7 @@ const output = z
     runId: text.optional(),
     status: text.optional(),
     url: text.optional(),
+    previewId: text.optional(),
     health: text.optional(),
     rowCount: z.number().optional(),
     inputFingerprint: text.optional(),
@@ -95,5 +97,6 @@ export async function mcp() {
         });
     }
   }
+  closePreviews();
   process.exit(0);
 }
