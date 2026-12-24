@@ -383,7 +383,7 @@ describe('Bulk dashboard operations', () => {
         const userText = opts.messages.find((m) => m.role === 'user')?.content ?? '';
         return userText.startsWith('The generated dashboard code failed to build') ? '' : VALID_CODE;
       });
-      const { service } = makeService({ registry, projectManager, runsDir });
+      const { service } = makeService({ registry, projectManager, runsDir, template: new RealTemplateService() as unknown as ReturnType<typeof fakeTemplate> });
 
       const result = await service.updateByPrompt({ dashboard: 'a', prompt: 'add a chart', dataFile: csv });
 
@@ -413,7 +413,7 @@ describe('Bulk dashboard operations', () => {
         const userText = opts.messages.find((m) => m.role === 'user')?.content ?? '';
         return userText.startsWith('The generated dashboard code failed to build') ? VALID_CODE : VALID_CODE;
       });
-      const { service } = makeService({ registry, projectManager, runsDir });
+      const { service } = makeService({ registry, projectManager, runsDir, template: new RealTemplateService() as unknown as ReturnType<typeof fakeTemplate> });
 
       const result = await service.updateByPrompt({ dashboard: 'a', prompt: 'add a chart', dataFile: csv });
 

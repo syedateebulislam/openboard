@@ -29,6 +29,7 @@ export interface BoardConfig {
   components: string[]; // list of generated component names
   createdAt: string;
   generatedAt?: string;
+  sourceHash?: string;
   dataSummary?: string; // data analysis summary for LLM context
   /**
    * UI generation complexity. 'low' uses a much shorter system prompt and a
