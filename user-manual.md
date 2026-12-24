@@ -12,6 +12,8 @@ openboard agent apply --run "$RUN_ID" --artifact dashboard.json --json
 openboard agent preview --dashboard sales --json
 ```
 
+Add `--type finance --quality high` to prepare for the finance template’s guidance. The host gets design suggestions alongside the schema. Local previews share the app header, theme switch, category navigation and chart styles. Use **View values** under a chart to check exact totals. The local preview uses its private URL instead of an account session. It has no generated Overview tab.
+
 Replace RUN_ID with the ID from prepare. Open the returned URL locally and keep the command running. Stop with Ctrl+C. Anyone with access to this loopback URL can view all external tabs in this config directory. To update data, run `openboard agent refresh --dashboard sales --json` and restart preview. To change layout or schema, prepare with `--dashboard sales` and apply the new artifact. These local dashboards are excluded from deployment and the interactive dashboard list. See the [automation guide](Agent.md#bring-your-own-agent) for validation, cancellation, resume and MCP.
 
 ## What OpenBoardCLI Does

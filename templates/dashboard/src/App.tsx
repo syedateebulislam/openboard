@@ -1,5 +1,5 @@
 import './App.css'
-import { Suspense, useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AuthProvider, useAuth } from './components/AuthProvider'
 import { BrandLogo } from './components/BrandLogo'
 import { LoginPage } from './components/LoginPage'
@@ -12,24 +12,41 @@ import { dashboardTabs, renderDashboard } from './generated/dashboardManifest'
 
 function DashboardContent() {
   const { isAuthenticated, user, logout } = useAuth();
+  if (!isAuthenticated) {
+    return <LoginPage />;
+  }
+
+  return <DashboardShell items={dashboardTabs} renderTab={renderDashboard}
+    username={user?.username} onLogout={logout} />
+}
+
+interface ShellProps {
+  items: DashboardTabItem[]
+  renderTab: (id: string) => ReactNode
+  username?: string
+  onLogout?: () => void
+  selected?: string
+  navigate?: (id: string) => void
+}
+
+// Both authenticated projects and local capability previews use this shell.
+// Data access and session ownership stay with the calling entry point.
+export function DashboardShell({ items, renderTab, username, onLogout, selected, navigate }: ShellProps) {
   // Memoized because it is a useEffect dependency below. The fallback branch
   // built a fresh array literal on every render, so the effect re-ran every
   // render whenever there were no dashboards.
   const tabs: DashboardTabItem[] = useMemo(
-    () => (dashboardTabs.length > 0 ? dashboardTabs : [{ id: 'welcome', label: 'Welcome' }]),
-    [],
+    () => (items.length > 0 ? items : [{ id: 'welcome', label: 'Welcome' }]),
+    [items],
   );
-  const [activeTab, setActiveTab] = useState(() => tabs[0].id);
+  const [activeTab, setLocalTab] = useState(() => selected ?? tabs[0].id);
+  const setActiveTab = navigate ?? setLocalTab;
 
   useEffect(() => {
     if (!tabs.some((tab) => tab.id === activeTab)) setActiveTab(tabs[0].id);
-  }, [activeTab, tabs]);
+  }, [activeTab, tabs, setActiveTab]);
 
   const activeLabel = tabs.find((tab) => tab.id === activeTab)?.label;
-
-  if (!isAuthenticated) {
-    return <LoginPage />;
-  }
 
   return (
     <div className="app-container">
@@ -61,12 +78,12 @@ function DashboardContent() {
         </button>
         <div className="app-header-side app-header-actions">
           <span className="app-greeting">
-            Hi, <strong>{user?.username}</strong>
+            {onLogout ? <>Hi, <strong>{username}</strong></> : 'Local preview'}
           </span>
           <ThemeToggle />
-          <button type="button" className="btn-ghost" onClick={logout}>
+          {onLogout && <button type="button" className="btn-ghost" onClick={onLogout}>
             Logout
-          </button>
+          </button>}
         </div>
       </header>
       {/* tabIndex={-1} so the skip link above can actually move focus here;
@@ -92,7 +109,7 @@ function DashboardContent() {
           aria-labelledby={`tab-${activeTab}`}
           tabIndex={0}
         >
-          {dashboardTabs.length === 0 ? <div className="card kpi-card">
+          {items.length === 0 ? <div className="card kpi-card">
             <p className="kpi-label">Welcome</p>
             <p className="kpi-value">Dashboard Ready</p>
             <p style={{ color: 'var(--text-secondary)', marginTop: '0.5rem' }}>
@@ -111,7 +128,7 @@ function DashboardContent() {
                   </div>
                 }
               >
-                {renderDashboard(activeTab)}
+                {renderTab(activeTab)}
               </Suspense>
             </ErrorBoundary>
           )}

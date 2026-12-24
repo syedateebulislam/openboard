@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { PNG } from 'pngjs';
+import { verifySales, viewport } from './qa-parity.mjs';
 const dir = mkdtempSync(join(tmpdir(), 'obqa-'));
 const env = { ...process.env, OPENBOARD_CONFIG_DIR: dir, HOME: dir };
 const data = join(dir, 'sales.csv');
@@ -27,9 +27,26 @@ const server = createServer(async (req, res) => {
   const component = master ? 'MasterDashboard' : 'SalesDashboard';
   const code = `//CODE_START
 --- FILE: components/${component}.tsx ---
-import {BarChart,Bar,ResponsiveContainer,XAxis} from "recharts"
+import {useState} from 'react'
+import {useProtectedDashboardData} from '../hooks/useProtectedDashboardData'
+import {DashboardHeader} from './DashboardHeader'
+import {MetricCard,ChartCard} from '../ui/SpecWidgets'
 export default function ${component}(){
-return <div style={{height:320,width:"100%"}}><h2>${component}</h2><ResponsiveContainer width="100%" height={250}><BarChart data={[{name:"Shopping",value:1998},{name:"Rides",value:550}]}><XAxis dataKey="name"/><Bar dataKey="value" fill="#1768ce"/></BarChart></ResponsiveContainer></div>
+ const {data}=useProtectedDashboardData<{amount:number;category:string}>('sales')
+ const [filter,setFilter]=useState('')
+ if(!data)return <p>Loading</p>
+ const categories=Array.from(new Set(data.rows.map(r=>r.category)))
+ const rows=data.rows.filter(r=>!filter||r.category===filter)
+ const totals=categories.filter(name=>!filter||name===filter).map(name=>({name,value:rows.filter(r=>r.category===name).reduce((s,r)=>s+r.amount,0)}))
+ return <>
+  <DashboardHeader title="${master ? 'Overview' : 'Sales'}" rowCount={data.rows.length} generatedAt={data.generatedAt}/>
+  <form className="card-header-row" style={{justifyContent:'flex-start',alignItems:'end',marginBottom:'1.5rem'}} onSubmit={e=>{e.preventDefault();setFilter(String(new FormData(e.currentTarget).get('category')))}} >
+   <label className="kpi-label">category<select name="category" className="input-field" style={{display:'block',marginTop:4}}><option value="">All</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label>
+   <button className="btn-primary">Filter</button>
+  </form>
+  <div className="grid-2"><MetricCard label="Total" value={rows.reduce((s,r)=>s+r.amount,0)}/><MetricCard label="Purchases" value={rows.length}/></div>
+  <ChartCard label="By category" type="bar" data={totals}/>
+ </>
 }
 --- END FILE ---
 //CODE_END`;
@@ -79,7 +96,7 @@ try {
     '--password',
     'passw0rd-test',
   );
-  const args = ['create', '--name', 'Sales', '--data', data];
+  const args = ['create', '--type', 'finance', '--name', 'Sales', '--data', data];
   for (const sig of ['SIGKILL', 'SIGTERM']) {
     hang = true;
     const ready = new Promise((ok) => {
@@ -118,21 +135,17 @@ try {
   preview = start(['preview', '--dashboard', 'sales']);
   const { url } = await preview.result;
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport, colorScheme: 'dark' });
   await page.goto(url);
   await page.locator('input').first().fill('tester');
   await page.locator('input[type=password]').fill('passw0rd-test');
   await page.locator('button[type=submit]').click();
   await page.locator('.tab-group-btn').click();
   await page.locator('#tab-sales').click();
-  await page.locator('.recharts-bar-rectangle path').first().waitFor();
-  await page.waitForTimeout(2000);
-  const img = PNG.sync.read(await page.screenshot({ path: join(dir, 'bars.png') }));
-  let pixels = 0;
-  for (let i = 0; i < img.data.length; i += 4)
-    if (img.data[i] === 23 && img.data[i + 1] === 104 && img.data[i + 2] === 206) pixels++;
-  console.log({ pixels });
-  assert(pixels > 500);
+  await verifySales(page, 'provider');
+  await page.getByRole('button', { name: 'Logout' }).click();
+  await page.locator('input[type=password]').waitFor();
+  console.log('Login and logout passed');
   const stopped = new Promise((ok) => preview.proc.once('exit', ok));
   preview.proc.kill();
   await stopped;

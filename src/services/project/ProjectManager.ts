@@ -703,6 +703,7 @@ export class ProjectManager {
     'src/components/DashboardTabs.tsx',
     'src/components/DashboardHeader.tsx',
     'src/components/InsightCard.tsx',
+    'src/ui/SpecWidgets.tsx',
     'src/components/ErrorBoundary.tsx',
     'src/hooks/useTheme.ts',
     'api/_auth.ts',

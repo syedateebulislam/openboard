@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 import ExcelJS from 'exceljs';
-import { PNG } from 'pngjs';
+import { verifySales, viewport } from './qa-parity.mjs';
 
 const cwd = mkdtempSync(join(tmpdir(), 'external-'));
-const env = { ...process.env, HOME: cwd, OPENBOARD_CONFIG_DIR: join(cwd, 'config') };
+const env = { PATH: process.env.PATH, HOME: cwd, OPENBOARD_CONFIG_DIR: join(cwd, 'config') };
 const spec = JSON.parse(readFileSync(new URL('../../skills/openboard/example.json', import.meta.url)));
 const rows = [
   ['merchant', 'category', 'amount'],
@@ -55,6 +55,10 @@ for (const format of ['csv', 'json', 'xlsx']) {
   assert.equal(cli('refresh --dashboard ' + format).reused, true);
   console.log(format, 'passed');
 }
+const sales = cli('prepare --name Sales --data sales.csv --type finance --quality high');
+assert.equal(sales.contract.design.source, 'prompts/dashboard/finance.md');
+assert(sales.contract.design.suggestions.length);
+apply(sales.runId, spec);
 const status = () => cli('status --dashboard csv');
 const prior = status();
 const update = cli('prepare --dashboard csv');
@@ -93,24 +97,27 @@ try {
     });
   });
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  const page = await browser.newPage();
-  await page.goto(url);
+  const page = await browser.newPage({ viewport, colorScheme: 'dark' });
+  const requests = [];
+  page.on('request', (r) => requests.push(new URL(r.url()).origin));
+  const response = await page.goto(url);
+  assert(response.headers()['content-security-policy'].includes("script-src 'self'"));
+  assert.equal(await page.locator('input[type=password]').count(), 0);
   assert.equal(await page.locator('output').first().innerText(), '2549');
   await page.getByText('Summary').waitFor();
+  await page.locator('.tab-group-btn').filter({ hasText: 'Finance' }).click();
+  await page.locator('#tab-sales').click();
+  await verifySales(page, 'external');
   for (const name of ['json', 'xlsx']) {
-    await page.getByRole('link', { name }).click();
+    await page.locator('.tab-group-btn').filter({ hasText: 'Other' }).click();
+    await page.locator('#tab-' + name).click();
+    await page.locator('.recharts-bar-rectangle path').first().waitFor();
     assert.deepEqual(await page.locator('output').allTextContents(), ['2548', '4']);
-    for (const label of ['Shopping 1998', 'Rides 550']) {
-      const img = PNG.sync.read(await page.getByRole('img', { name: label }).screenshot());
-      let pixels = 0;
-      for (let i = 0; i < img.data.length; i += 4)
-        if (img.data[i] === 23 && img.data[i + 1] === 104 && img.data[i + 2] === 206) pixels++;
-      assert(pixels > 500);
-    }
-    await page.locator('select').selectOption({ label: 'Rides' });
-    await page.getByRole('button', { name: 'Filter' }).click();
-    assert.deepEqual(await page.locator('output').allTextContents(), ['550', '2']);
+    await page.locator('details summary').click();
+    assert.deepEqual(await page.locator('.data-table td').allTextContents(), ['1998', '550']);
   }
+  assert(requests.every((origin) => origin === new URL(url).origin));
+  assert.equal((await fetch(new URL('/assets/app.js', url))).status, 404);
   console.log('browser, retry, update, cancellation, refresh passed');
 } finally {
   p.kill();

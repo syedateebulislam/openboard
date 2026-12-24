@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dashboardDataNeedsRefresh } from '../../src/services/billers/BillerFetcherService.js';
 import { sourceHash } from '../../src/services/project/DashboardUpdateService.js';
-import { profile, render, specSchema, validate } from '../../src/services/external/Renderer.js';
+import { designContract } from '../../src/services/external/External.js';
+import { model, profile, render, specSchema, validate } from '../../src/services/external/Renderer.js';
 import example from '../../skills/openboard/example.json';
 import schema from '../../skills/openboard/dashboard-v1.schema.json';
 import type { BoardConfig } from '../../src/types/board.js';
@@ -42,6 +43,37 @@ describe('external dashboards', () => {
   ])('rejects %s', (layoutTsx) => {
     expect(() => render({ ...board, spec: { ...spec, layoutTsx } }, [board])).toThrow();
   });
+  it('exposes package guidance, including category and quality, without provider requests', () => {
+    const finance = designContract({ category: 'finance', quality: 'low' });
+    expect(finance.source).toBe('prompts/dashboard/finance.md');
+    expect(finance.layout.join(' ')).toContain('Exactly ONE chart');
+    expect(finance.purpose).toContain('spend-analytics');
+    expect(designContract({}).source).toContain('agent-default');
+    expect(designContract({}).style).toContain('copper');
+  });
+
+  it('sends only the tab manifest, derived values and interpreted layout to the shell', () => {
+    const input = { ...board, category: 'finance' as const };
+    const data = model(input, [input]);
+    expect(data.tabs).toEqual([{ id: 'sales', label: 'Sales', group: 'Finance' }]);
+    expect(data.charts[0].data).toEqual([
+      { name: 'Shopping', value: 1998 },
+      { name: 'Rides', value: 550 },
+    ]);
+    expect(JSON.stringify(data)).not.toContain('1299');
+    expect(data).not.toHaveProperty('rows');
+  });
+
+  it('keeps malicious labels inert in both fallback and browser payloads', () => {
+    const attack = '</template><script src="https://invalid/"></script>';
+    const view = { ...board, title: attack, rows: [{ ...rows[0], category: attack }] };
+    const html = render(view, [view]);
+    expect(html).not.toContain(attack);
+    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(html).toContain('./assets/app.js');
+    expect(html).toContain('&lt;/template&gt;');
+  });
+
   it('ignores mtime changes but detects different content', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ob-hash-'));
     try {

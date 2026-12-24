@@ -14,7 +14,7 @@ writeFileSync(
 copyFileSync(new URL('../../skills/openboard/example.json', import.meta.url), join(cwd, 'spec.json'));
 const p = spawn('openboard', ['agent', 'mcp'], {
   cwd,
-  env: { ...process.env, HOME: cwd, OPENBOARD_CONFIG_DIR: join(cwd, '.config') },
+  env: { PATH: process.env.PATH, HOME: cwd, OPENBOARD_CONFIG_DIR: join(cwd, '.config') },
 });
 p.stderr.pipe(process.stderr);
 const lines = createInterface({ input: p.stdout })[Symbol.asyncIterator]();
@@ -40,7 +40,14 @@ try {
   const { tools } = await rpc('tools/list');
   assert.equal(tools.length, 6);
   assert(tools.every((t) => t.inputSchema.type === 'object' && t.outputSchema.type === 'object'));
-  const { runId: run } = await tool('prepare', { data: 'sales.csv', name: 'Sales' });
+  const { runId: run, contract } = await tool('prepare', {
+    data: 'sales.csv',
+    name: 'Sales',
+    type: 'finance',
+    quality: 'low',
+  });
+  assert.equal(contract.design.category, 'finance');
+  assert.equal(contract.design.quality, 'low');
   assert.equal((await tool('status', { run })).status, 'awaiting_artifact');
   const { dashboardSelector: dashboard } = await tool('apply', { run, artifact: 'spec.json' });
   const { url } = await tool('preview', { dashboard });

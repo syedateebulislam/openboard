@@ -12,6 +12,8 @@ const inputs = {
   prepare: z
     .object({
       name: text.optional(),
+      type: text.optional(),
+      quality: z.enum(['high','low']).optional(),
       dashboard: text.optional(),
       data: text.optional(),
       prompt: text.optional(),

@@ -2,6 +2,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseExpression } from '@babel/parser';
 import { z } from 'zod';
+import { dashboardGroup } from '../project/DashboardManifestService.js';
+import type { DashboardType } from '../../config/dashboardPrompts.js';
 import type { ParsedData } from '../data/DataParserService.js';
 
 const label = z.string().trim().min(1).max(100);
@@ -21,7 +23,14 @@ export const specSchema = z
   .strict();
 export type Spec = z.infer<typeof specSchema>;
 type Rows = ParsedData['rows'];
-export type View = { title: string; selector: string; rows: Rows; spec: Spec };
+export type View = {
+  category?: DashboardType;
+  generatedAt?: string;
+  title: string;
+  selector: string;
+  rows: Rows;
+  spec: Spec;
+};
 export const tags = ['section', 'article', 'header', 'h2', 'h3', 'p', 'strong', 'em', 'Metrics', 'Charts'];
 
 export function profile({ headers, rows }: ParsedData) {
@@ -77,11 +86,13 @@ function aggregate(rows: Rows, m: Spec['kpis'][number]) {
   return result;
 }
 
-// Interpret a closed JSX grammar. No source is compiled into JavaScript or HTML.
-function layout(source: string, metrics: React.ReactElement, charts: React.ReactElement) {
+// Only plain text, allowlisted element names and the two slots cross the
+// server/browser boundary. Never send the original layout source.
+export type Layout = string | { tag: string; children: Layout[] };
+function layout(source: string): Layout {
   const root = parseExpression(source, { plugins: ['jsx', 'typescript'] });
   const seen = new Set<string>();
-  function visit(node: typeof root | { type: string }, depth: number, key: number): React.ReactNode {
+  function visit(node: typeof root | { type: string }, depth: number): Layout {
     if (depth > 16) throw Error('Layout too deep');
     if (node.type === 'JSXText' && 'value' in node) return String(node.value);
     if (node.type !== 'JSXElement' || !('openingElement' in node))
@@ -98,138 +109,90 @@ function layout(source: string, metrics: React.ReactElement, charts: React.React
     if (tag === 'Charts' || tag === 'Metrics') {
       if (!el.selfClosing || seen.has(tag)) throw Error('Use each slot once, self closing');
       seen.add(tag);
-      return React.cloneElement(tag === 'Charts' ? charts : metrics, { key });
     }
-    return React.createElement(
-      tag,
-      { key },
-      node.children.map((child, i) => visit(child, depth + 1, i)),
-    );
+    return { tag, children: node.children.map((child) => visit(child, depth + 1)) };
   }
-  const result = visit(root, 0, 0);
+  const result = visit(root, 0);
   if (seen.size !== 2) throw Error('Include <Metrics/> and <Charts/>');
   return result;
 }
 
-const css = `
-body{font:16px system-ui;background:#f2f5fa;color:#192944;margin:4vw auto;max-width:1100px;padding:1rem}
-nav,form{display:flex;gap:1rem;flex-wrap:wrap}a{color:#164db3}a[aria-current]{font-weight:bold}
-select,button{padding:.55rem;border:1px solid #697591;border-radius:.5rem;background:white}
-.grid{display:grid;gap:1rem;margin:1rem 0}
-article,figure{background:white;padding:1.4rem;margin:0;border-radius:1rem;overflow-wrap:anywhere}
-output{display:block;font:bold 2rem system-ui}svg{display:block;width:100%;height:130px}
-.bars{display:flex;align-items:end;gap:.6rem;overflow:auto}.bars>div{min-width:6rem;flex:1}
-@media(max-width:640px){.grid{grid-template-columns:1fr!important}}
-`;
-
-export function render(view: View, boards: View[], query = new URLSearchParams()) {
+export function model(view: View, boards: View[], query = new URLSearchParams()) {
   const { spec, selector, rows } = view;
   const value = (row: Rows[number], key: string) => String(row[key] ?? '');
   const subset = rows.filter((r) =>
     spec.filters.every((f, i) => !query.get('f' + i) || '=' + value(r, f) === query.get('f' + i)),
   );
-  const metrics = (
-    <div className="grid" style={{ gridTemplateColumns: 'repeat(' + spec.columns + ',minmax(0,1fr))' }}>
-      {spec.kpis.map((m, i) => (
-        <article key={i}>
-          {m.label}
-          <output>{aggregate(subset, m)}</output>
-        </article>
-      ))}
-    </div>
+  const charts = spec.charts.map((c) => {
+    const groups = new Map<string, Rows>();
+    for (const row of subset) {
+      const key = value(row, c.groupBy);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(row);
+    }
+    if (groups.size > 500) throw Error('Choose a grouping with at most 500 values');
+    const data = [...groups].map(([name, group]) => ({ name, value: aggregate(group, c) }));
+    return { label: c.label, type: c.type, data };
+  });
+  return {
+    selector,
+    title: view.title,
+    rowCount: rows.length,
+    matching: subset.length,
+    generatedAt: view.generatedAt,
+    tabs: boards.map((b) => ({
+      id: b.selector,
+      label: b.title,
+      group: dashboardGroup(b.category ?? 'custom'),
+    })),
+    columns: spec.columns,
+    charts,
+    metrics: spec.kpis.map((m) => ({ label: m.label, value: aggregate(subset, m) })),
+    filters: spec.filters.map((field, i) => ({
+      field,
+      selected: query.get('f' + i) ?? '',
+      values: [...new Set(rows.map((r) => value(r, field)))],
+    })),
+    layout: layout(spec.layoutTsx ?? '<section><Metrics/><Charts/></section>'),
+  };
+}
+
+// Render JSON as an escaped text node in an inert template. Data cannot
+// close the template or supply script markup.
+export function render(view: View, boards: View[], query = new URLSearchParams()) {
+  const data = model(view, boards, query);
+  const json = JSON.stringify(data);
+  const document = renderToStaticMarkup(
+    <html lang="en">
+      <head>
+        <meta charSet="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>{view.title}</title>
+        <link rel="stylesheet" href="./assets/style.css" />
+      </head>
+      <body>
+        <div id="root" data-dashboard={view.selector}>
+          <h2>{view.title}</h2>
+          {data.metrics.map((m, i) => (
+            <p key={i}>
+              {m.label} <output>{m.value}</output>
+            </p>
+          ))}
+          {data.charts.map((c, i) => (
+            <section key={i}>
+              <h3>{c.label}</h3>
+              {c.data.map((d, j) => (
+                <p key={j}>
+                  {d.name} {d.value}
+                </p>
+              ))}
+            </section>
+          ))}
+        </div>
+        <template id="dashboard-model">{json}</template>
+        <script defer src="./assets/app.js" />
+      </body>
+    </html>,
   );
-  const charts = (
-    <div className="grid">
-      {spec.charts.map((c, i) => {
-        const groups = new Map<string, Rows>();
-        for (const r of subset) {
-          const k = value(r, c.groupBy);
-          if (!groups.has(k)) groups.set(k, []);
-          groups.get(k)!.push(r);
-        }
-        if (groups.size > 500) throw Error('Choose a grouping with at most 500 values');
-        const data = [...groups].map(([k, v]) => ({ k, n: aggregate(v, c) }));
-        const max = Math.max(0, ...data.map((d) => Math.abs(d.n))) || 1;
-        return (
-          <figure key={i}>
-            <h2>{c.label}</h2>
-            <div className={c.type === 'column' ? 'bars' : ''}>
-              {data.map(({ k, n }) => {
-                const size = (100 * Math.abs(n)) / max;
-                const vertical = c.type === 'column';
-                return (
-                  <div key={k}>
-                    {k} · {n}
-                    <svg
-                      role="img"
-                      aria-label={k + ' ' + n}
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      style={{ height: vertical ? 130 : 24 }}
-                    >
-                      <rect
-                        y={vertical ? 100 - size : 0}
-                        width={vertical ? 100 : size}
-                        height={vertical ? size : 100}
-                        fill={n < 0 ? '#bd3941' : '#1768ce'}
-                      />
-                    </svg>
-                  </div>
-                );
-              })}
-            </div>
-          </figure>
-        );
-      })}
-    </div>
-  );
-  return (
-    '<!doctype html>' +
-    renderToStaticMarkup(
-      <html lang="en">
-        <head>
-          <meta charSet="utf-8" />
-          <meta name="viewport" content="width=device-width,initial-scale=1" />
-          <title>{view.title}</title>
-          <style>{css}</style>
-        </head>
-        <body>
-          <nav>
-            {boards.map((b) => (
-              <a
-                key={b.selector}
-                href={'./' + b.selector}
-                aria-current={selector === b.selector ? 'page' : undefined}
-              >
-                {b.title}
-              </a>
-            ))}
-          </nav>
-          <main data-dashboard={selector}>
-            <h1>{view.title}</h1>
-            {spec.filters.length > 0 && (
-              <form>
-                {spec.filters.map((key, i) => (
-                  <label key={i}>
-                    {key}{' '}
-                    <select name={'f' + i} defaultValue={query.get('f' + i) ?? ''}>
-                      <option value="">All</option>
-                      {[...new Set(rows.map((r) => value(r, key)))].map((v) => (
-                        <option key={v} value={'=' + v}>
-                          {v}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-                <button>Filter</button>
-              </form>
-            )}
-            <p>{subset.length} rows</p>
-            {layout(spec.layoutTsx ?? '<section><Metrics/><Charts/></section>', metrics, charts)}
-          </main>
-        </body>
-      </html>,
-    )
-  );
+  return '<!doctype html>' + document;
 }
