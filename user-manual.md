@@ -1,8 +1,10 @@
 ﻿# OpenBoardCLI User Manual
 
-This manual is for humans using the OpenBoardCLI terminal UI.
+This manual covers both the terminal UI and using a host agent to design a local dashboard.
 
 ## Bring your own agent
+
+**BYOA (Bring Your Own Agent), v1 beta:** use a capable existing assistant (Codex, Claude Code, OpenClaw or another host) to author DashboardSpec JSON rather than configure a second model. Available from source in [PR #24](https://github.com/syedateebulislam/openboard/pull/24), pending npm release. Use a build whose `openboard --help` lists `agent prepare`. A host may choose to use its own authorized subagent; OpenBoardCLI does not spawn one or install a model.
 
 Use your existing assistant to write [a dashboard spec](skills/openboard/example.json). This path needs no OpenBoard provider setup or login. Choose a dedicated private OPENBOARD_CONFIG_DIR. It stores the imported rows on disk in plaintext. Review the column names before sharing the prepare result.
 
@@ -22,7 +24,7 @@ To delete one external dashboard and its stored runs, use `openboard agent remov
 
 ## What OpenBoardCLI Does
 
-OpenBoardCLI turns CSV/Excel/JSON data into a deployed analytics app. It creates one shared React app called the OpenBoardCLI workspace. Each dashboard you add becomes a tab in that app; tab composition is managed by OpenBoardCLI itself, so one change can never break another dashboard's tab.
+The provider-backed workflow turns CSV/Excel/JSON into a local or deployed analytics app depending on the mode. BYOA uses a separate local preview. It creates one shared React app called the OpenBoardCLI workspace. Each dashboard you add becomes a tab in that app; tab composition is managed by OpenBoardCLI itself, so one change can never break another dashboard's tab.
 
 The workflow is:
 
@@ -464,7 +466,7 @@ Do not manually edit encrypted config values. Re-enter tokens through Settings.
 
 For automation, see [Agent.md](./Agent.md).
 
-Common commands:
+For BYOA, see [the workflow above](#bring-your-own-agent) and [Agent.md](Agent.md#bring-your-own-agent). Common provider-backed commands:
 
 ```bash
 openboard agent create --data ./data.csv --name "Sales"
@@ -477,6 +479,8 @@ openboard rollback --dashboard sales
 ## Troubleshooting
 
 ### LLM not configured
+
+Setup is needed only for the provider-backed path. BYOA can prepare, apply and preview without it. If a command is missing, confirm you installed a build supporting BYOA.
 
 Open Settings or LLM Setup and configure a provider.
 

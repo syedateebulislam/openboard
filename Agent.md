@@ -2,6 +2,8 @@
 
 ## Bring your own agent
 
+**BYOA (Bring Your Own Agent), external generation v1 beta.** Available from source in [PR #24](https://github.com/syedateebulislam/openboard/pull/24), pending npm release. A capable host (Codex, Claude Code, OpenClaw or another assistant) authors the spec or delegates to its own authorized subagent. OpenBoardCLI is the deterministic local execution engine, not a second agent or model integration. No extra OpenBoard API key, model download or provider setup. Use a build whose `openboard --help` lists the external commands. The rest of this contract describes provider-backed automation.
+
 Generation and delivery are separate choices. Existing create/update use the configured provider and the existing local, hybrid, hybrid-local or remote delivery policy. External generation v1 always targets a local preview, independent of mode. It uses no provider, auth setup, downloads or fallback. The CLI lists both kinds of dashboard. External views have their own local registry, separate from the shared Vite project, TUI and deploy commands. Names, slugs and aliases share one namespace. A pending external create reserves its selector until apply or cancellation. Competing registrations check again under the config lock. Retry a busy operation after the other writer finishes. For older collisions use the qualifiedSelector from `agent list --json`, either `external:<slug>` or `provider:<id>`. Ambiguous lookups fail. Provider update and rollback cannot target external dashboards.
 
 ```sh
@@ -46,6 +48,8 @@ For MCP, launch `openboard agent mcp` over stdio from a dedicated approved data 
 Provider runs record a heartbeat every ten seconds. Reading runs or resuming detects a dead owner or a lease older than two minutes as E_INTERRUPTED. A rolled-back, unverifiable or pre-upgrade artifact can return E_VALIDATION on resume. Inspect the board and rerun create or update as appropriate. A replay may use the configured provider.
 
 ## Quickstart (60 seconds)
+
+This quickstart is for the provider-backed flow.
 
 ```bash
 # 1. One-time human setup (LLM provider + GitHub + Vercel + dashboard login):

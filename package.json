@@ -43,7 +43,9 @@
     "Agent.md",
     "user-manual.md",
     "skills",
-    "arch.md"
+    "arch.md",
+    "docs/byoa-flow.svg",
+    "docs/byoa-flow.mmd"
   ],
   "type": "module",
   "scripts": {

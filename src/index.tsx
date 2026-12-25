@@ -33,7 +33,12 @@ const cli = meow(`
                      list               List registered dashboards
                      status             Show one dashboard's status
                      runs               List recent pipeline runs
-                     prepare | apply | refresh | cancel | preview | mcp
+                     prepare            BYOA: get schema and input profile (no LLM setup)
+                     apply              BYOA: validate and commit DashboardSpec
+                     refresh            BYOA: revalidate latest data with saved spec
+                     cancel             BYOA: cancel a pending external run
+                     preview            Supervised local dashboard preview
+                     mcp                BYOA: stdio MCP server (seven tools)
                      resume <run-id>    Resume a failed run
                      rollback           Roll back to the previous deploy
 
