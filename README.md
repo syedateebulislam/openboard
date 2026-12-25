@@ -342,6 +342,7 @@ npm run test:run -- tests\phase4\command-parsing.test.ts
 | [user-manual.md](./user-manual.md) | Human usage guide |
 | [Agent.md](./Agent.md) | Non-interactive agent command contract |
 | [arch.md](./arch.md) | Architecture and both generation paths |
+| [RELEASE.md](RELEASE.md) | Main-only automatic npm release and trusted publishing |
 | [skills/openboard/SKILL.md](skills/openboard/SKILL.md) | BYOA agent skill, schema and example |
 | [BYOA flow](docs/byoa-flow.mmd) | Host-agent generation and local execution |
 
