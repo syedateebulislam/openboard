@@ -68,12 +68,12 @@ jobs:
         env:
           OPENBOARD_ENCRYPTION_SECRET: ci-test-secret
 
-  # Main only: never run publication or OIDC in PRs, forks or develop.
-  # Build the publishable tarball without access to a publishing identity.
+  # Validate unpublished releases on PRs as well as main, without write credentials.
+  # Publication and OIDC remain main-only.
   package_release:
     name: Package new npm version
     needs: [test, integration]
-    if: github.repository == 'syedateebulislam/openboard' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'syedateebulislam/openboard' && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -104,7 +104,8 @@ jobs:
           npm pack --pack-destination release
           tar -xOzf "release/openboard-cli-$VERSION.tgz" package/package.json > "$RUNNER_TEMP/release-package.json"
           node -e 'const p=require(process.env.RUNNER_TEMP+"/release-package.json"); if (p.name!=="openboard-cli" || p.version!==process.env.VERSION) process.exit(1)'
-          npm install --prefix "$RUNNER_TEMP/openboard-release-smoke" "release/openboard-cli-$VERSION.tgz"
+          # An unprefixed relative owner/name-like path is interpreted as GitHub shorthand by npm.
+          npm install --prefix "$RUNNER_TEMP/openboard-release-smoke" "$GITHUB_WORKSPACE/release/openboard-cli-$VERSION.tgz"
           node "$RUNNER_TEMP/openboard-release-smoke/node_modules/openboard-cli/dist/index.js" --version
           node "$RUNNER_TEMP/openboard-release-smoke/node_modules/openboard-cli/dist/index.js" --help > "$RUNNER_TEMP/release-help.txt"
           grep -q 'BYOA' "$RUNNER_TEMP/release-help.txt"
@@ -155,7 +156,7 @@ jobs:
           test "$VERSION" = "$CURRENT_VERSION"
           sha256sum -c release/checksums.sha256
           node -e 'const [major,minor,patch]=process.argv[1].split(".").map(Number); if(major<11 || (major===11 && (minor<5 || (minor===5 && patch<1)))) throw Error("npm 11.5.1 or newer required")' "$(npm --version)"
-          npm publish "release/openboard-cli-$VERSION.tgz" --access public --tag latest --ignore-scripts
+          npm publish "$GITHUB_WORKSPACE/release/openboard-cli-$VERSION.tgz" --access public --tag latest --ignore-scripts
       - name: Verify public package
         if: steps.current.outputs.publish == 'true'
         env:
