@@ -5,6 +5,10 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -63,3 +67,106 @@ jobs:
       - run: npm run test:integration
         env:
           OPENBOARD_ENCRYPTION_SECRET: ci-test-secret
+
+  # Main only: never run publication or OIDC in PRs, forks or develop.
+  # Build the publishable tarball without access to a publishing identity.
+  package_release:
+    name: Package new npm version
+    needs: [test, integration]
+    if: github.repository == 'syedateebulislam/openboard' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check npm version gate
+        id: version
+        run: node scripts/check-npm-release.mjs >> "$GITHUB_OUTPUT"
+      - run: npm ci
+        if: steps.version.outputs.publish == 'true'
+      - run: npm run build
+        if: steps.version.outputs.publish == 'true'
+      - name: Build and verify release artifact
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p release
+          npm pack --pack-destination release
+          tar -xOzf "release/openboard-cli-$VERSION.tgz" package/package.json > "$RUNNER_TEMP/release-package.json"
+          node -e 'const p=require(process.env.RUNNER_TEMP+"/release-package.json"); if (p.name!=="openboard-cli" || p.version!==process.env.VERSION) process.exit(1)'
+          npm install --prefix "$RUNNER_TEMP/openboard-release-smoke" "release/openboard-cli-$VERSION.tgz"
+          node "$RUNNER_TEMP/openboard-release-smoke/node_modules/openboard-cli/dist/index.js" --version
+          node "$RUNNER_TEMP/openboard-release-smoke/node_modules/openboard-cli/dist/index.js" --help > "$RUNNER_TEMP/release-help.txt"
+          grep -q 'BYOA' "$RUNNER_TEMP/release-help.txt"
+          sha256sum "release/openboard-cli-$VERSION.tgz" > release/checksums.sha256
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          name: npm-release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish_npm:
+    name: Publish new version to npm
+    needs: [package_release]
+    if: github.repository == 'syedateebulislam/openboard' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.package_release.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: openboard-cli-npm-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # Recheck under the publish lock in case another main run won the race.
+      - name: Recheck npm version gate
+        id: current
+        run: node scripts/check-npm-release.mjs >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.current.outputs.publish == 'true'
+        with:
+          name: npm-release
+          path: release/
+      - name: Publish verified tarball via npm trusted publishing
+        if: steps.current.outputs.publish == 'true'
+        env:
+          VERSION: ${{ needs.package_release.outputs.version }}
+          CURRENT_VERSION: ${{ steps.current.outputs.version }}
+        run: |
+          test "$VERSION" = "$CURRENT_VERSION"
+          sha256sum -c release/checksums.sha256
+          node -e 'const [major,minor,patch]=process.argv[1].split(".").map(Number); if(major<11 || (major===11 && (minor<5 || (minor===5 && patch<1)))) throw Error("npm 11.5.1 or newer required")' "$(npm --version)"
+          npm publish "release/openboard-cli-$VERSION.tgz" --access public --tag latest --ignore-scripts
+      - name: Verify public package
+        if: steps.current.outputs.publish == 'true'
+        env:
+          VERSION: ${{ needs.package_release.outputs.version }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if [ "$(npm view openboard-cli@latest version --registry=https://registry.npmjs.org)" = "$VERSION" ]; then
+              echo "Published openboard-cli@$VERSION"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Registry has not confirmed the latest tag"
+          exit 1
