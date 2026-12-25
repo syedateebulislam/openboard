@@ -89,7 +89,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: Test public registry verification
-        run: node --test scripts/verify-npm-release.test.mjs
+        run: node --test scripts/verify-npm-release.check.mjs
       - name: Check npm version gate
         id: version
         run: node scripts/check-npm-release.mjs >> "$GITHUB_OUTPUT"
