@@ -1,12 +1,10 @@
 # OpenBoardCLI Architecture
 
-> Version: 1.7.0  
-> Current branch: main  
-> Scope: OpenBoardCLI TUI, non-interactive CLI, shared generated dashboard app
+> Scope: OpenBoardCLI TUI, non-interactive CLI, provider-generated dashboard app and BYOA v1 beta. BYOA first ships in OpenBoardCLI 2.5.0.
 
 ## Overview
 
-OpenBoardCLI is an Ink-based terminal application that generates one shared authenticated React dashboard app. The first dashboard creates the app workspace. Later dashboards are added as tabs in the same generated UI.
+OpenBoardCLI is an Ink-based terminal application. The established provider-backed flow generates one shared authenticated React app; later dashboards become tabs. BYOA adds a separate local registry and host-authored spec path without provider setup.
 
 ```mermaid
 flowchart TB
@@ -35,14 +33,14 @@ flowchart LR
     A([openboard]) --> B[Dashboards] --> C[Add new dashboard to UI] --> D[Internal LLM chat] --> E["/deploy"]
 ```
 
-**Agent flow**
+**Provider-backed agent flow**
 
 ```mermaid
 flowchart LR
     A["openboard agent create or update"] --> B[DashboardUpdateService] --> C[build] --> D[push] --> E[deploy]
 ```
 
-**Data refresh flow**
+**Provider-backed data refresh flow**
 
 ```mermaid
 flowchart LR
@@ -63,6 +61,38 @@ shell, tab order, imports, and routing through the product-owned
 `DashboardManifestService` from the board registry before every build, preview,
 and deploy (TUI and agent flows alike). `App.tsx`, the manifest, and
 `MasterDashboard.tsx` in model responses are filtered out before writing.
+
+## BYOA external generation v1
+
+**Bring Your Own Agent (BYOA)** decouples generation from execution. In the v1 beta (introduced in 2.5.0), a capable host agent authors the declarative artifact; OpenBoardCLI performs the local work. The host may use its own reasoning or authorized subagents. No additional OpenBoard provider setup, downloaded model, or API key. The established provider-backed workflow remains supported.
+
+![BYOA flow](docs/byoa-flow.svg)
+
+```mermaid
+flowchart LR
+    D[(Approved CSV, XLSX or JSON)] --> P[Strict import and prepare]
+    P --> C[Field profile, schema, design guide and fingerprint]
+    C --> A[Host agent]
+    A --> S[DashboardSpec v1 JSON]
+    S --> V[Apply validation]
+    V --> H[Health check on loopback]
+    H --> R[(Atomic local snapshot and run registry)]
+    R --> L[Native React shell and Recharts preview]
+    R --> F[Refresh: input revalidation]
+    F --> H
+```
+
+| Boundary | Implementation and responsibility |
+|---|---|
+| Entry points | `src/index.tsx` dispatches CLI lifecycle; `src/services/external/Mcp.ts` exposes the same local engine using stdio MCP. |
+| Contract | `External.ts` supplies a metadata-only profile, SHA-256 fingerprint, category/quality design guidance and schema. Host writes [DashboardSpec](skills/openboard/dashboard-v1.schema.json), not executable React or shell code. |
+| Data validation | `DataParserService.ts` strict options and `StrictImport.ts` reject duplicate headers/JSON keys, malformed rows, nested records and unsafe precision. BOMs and late JSON keys are handled. Strict import applies to BYOA; provider parsing retains compatibility. |
+| Rendering | `Renderer.tsx` validates fields/operations, aggregates decimals and interprets constrained static JSX as a closed tree. `preview/` bundles the same DashboardShell, DashboardTabs, DashboardHeader, theme, CSS and SpecWidgets, with signed Recharts bars, filters and KPI cards. |
+| State | The external registry stores run IDs, revisions, fingerprints, artifact hashes and row snapshots; it is separate from provider workspace. `Selectors.ts` and the config lock enforce shared identity and protect concurrent registration. |
+| Commit and recovery | Apply verifies current source/revision, renders and health-checks before atomic save. Invalid apply/refresh preserves previous state. Cancelled runs cannot resume. Refresh reuses the existing spec without generation. |
+| Preview | Supervised CLI or MCP session binds only to loopback, returns a capability URL and serves all external tabs in its config. Stop CLI or MCP `stop_preview`; session close and deletion revoke previews. |
+
+BYOA never enters provider LLM, workspace build/repair, GitHub, Vercel or TUI generation. V1 is local-only with no generated Overview, narrative insights, raw-row viewer or arbitrary executable TSX. The registry contains **unencrypted** snapshots; use a private dedicated config directory and review metadata before sharing it. Full lifecycle and error behavior in [Agent.md](Agent.md#bring-your-own-agent).
 
 ## Top-Level Modules
 
@@ -104,7 +134,12 @@ src/
     config/TypedConfigRepository.ts      schema-safe config access
     config/SetupService.ts               headless (agent) setup
     data/DataParserService.ts
+    data/StrictImport.ts               BYOA duplicate/record/numeric validation
     data/DataAnalyzer.ts
+    external/External.ts               local spec and run lifecycle
+    external/Renderer.tsx              safe rendering and decimal aggregation
+    external/Mcp.ts                    stdio MCP tools
+    project/Selectors.ts               shared provider/external identity lock
     deploy/GitHubService.ts
     deploy/VercelService.ts
     deploy/PreviewService.ts
@@ -181,7 +216,7 @@ openboard --help
 
 `openboard` and `openboard start` require an interactive TTY and render `App`.
 
-`openboard update` and `openboard agent ...` are non-interactive and use `DashboardUpdateService`.
+`openboard update` and provider-backed agent commands use `DashboardUpdateService`. BYOA routes to `External.ts` via `agent prepare`, `apply`, `preview`, `refresh`, `status`, `cancel`, `resume`, `runs`, `list` and `mcp`; see [Agent.md](Agent.md#bring-your-own-agent).
 
 ## TUI Screens
 
@@ -454,6 +489,8 @@ mechanism `agent resume <run-id>` uses headlessly.
 
 ## Data And Generation Flow
 
+The diagram below describes the provider-backed pipeline. For model-free execution see [BYOA](#byoa-external-generation-v1).
+
 ```mermaid
 flowchart TD
     A["DataParserService: normalizeUserPath, then parse CSV/XLSX/JSON"] --> B["DataAnalyzer: infer types, row count, column stats, categorical hints"]
@@ -476,6 +513,8 @@ workspace build still fails after repair, it restores that snapshot and
 regenerates the manifest, leaving the last buildable dashboards active.
 
 ## Deployment Flow
+
+Deployment applies only to provider-generated dashboards in deploying modes. BYOA v1 is local-only.
 
 ```mermaid
 flowchart TD

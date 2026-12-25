@@ -85,7 +85,7 @@ export class PreviewService {
         '--strictPort',
       ], {
         cwd: projectDir,
-        detached: false,
+        detached: process.platform !== 'win32',
       });
 
       // Track the process

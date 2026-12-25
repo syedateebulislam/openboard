@@ -1,0 +1,9 @@
+{
+  "extends": "../templates/dashboard/tsconfig.app.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "resolveJsonModule": true,
+    "erasableSyntaxOnly": false
+  },
+  "include": ["main.tsx"]
+}

@@ -1,3 +1,4 @@
+import { checkJSON, checkedNumber, checkHeaders } from './StrictImport.js';
 import { parse as createCSVParser } from 'csv-parse';
 import { createReadStream } from 'node:fs';
 import { access, readFile, stat } from 'node:fs/promises';
@@ -15,6 +16,8 @@ export interface ParsedData {
 export interface DataParserOptions {
   /** Safety bound for materialized output. CSV input itself is streamed. */
   maxRows?: number;
+  /** Require an unambiguous flat input for local DashboardSpec snapshots. */
+  strict?: boolean;
   /**
    * Byte ceiling for .json input, which cannot be streamed. Ignored for CSV
    * and Excel, both of which are read incrementally.
@@ -63,26 +66,21 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** Rows inspected when inferring JSON headers. */
-const HEADER_SAMPLE_ROWS = 200;
-
-/**
- * Collect the column names across a sample of rows, in first-seen order.
- *
- * JSON has no header line, so the columns were taken from `rows[0]` alone. A
- * heterogeneous array — a field absent from the first record but present later,
- * which is ordinary in exported data — silently lost those columns for every
- * consumer keyed off `headers`, including the analyzer and the LLM summary.
- *
- * Sampled rather than exhaustive: scanning a million rows to find a column is
- * not worth it, and anything missing from the first two hundred records is not
- * a column the dashboard should be built around.
- */
-function unionHeaders(rows: Record<string, unknown>[]): string[] {
+// Discover late columns while checking every bounded record in one pass.
+function unionHeaders(rows: Record<string, unknown>[], strict: boolean): string[] {
   const headers = new Set<string>();
-  for (const row of rows.slice(0, HEADER_SAMPLE_ROWS)) {
+  for (const [index, row] of rows.entries()) {
+    if (strict && (!row || typeof row !== 'object' || Array.isArray(row)))
+      throw Error('JSON row ' + (index + 1) + ': expected a flat object');
     if (row && typeof row === 'object') {
-      for (const key of Object.keys(row)) headers.add(key);
+      let column = 0;
+      for (const key of Object.keys(row)) {
+        column++;
+        if (strict && row[key] !== null && typeof row[key] === 'object')
+          throw Error('JSON row ' + (index + 1) + ', column ' + column + ': nested values are unsupported');
+        headers.add(key);
+        if (strict && headers.size > 200) throw Error('JSON row ' + (index + 1) + ': exceeded 200 columns');
+      }
     }
   }
   return [...headers];
@@ -124,12 +122,13 @@ export class DataParserService {
     const startedAt = performance.now();
     const sourceBytes = (await stat(filePath)).size;
     const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS;
+    const strict = options.strict ?? false;
     let parsed: ParsedData;
 
     if (ext === '.csv') {
-      parsed = await DataParserService.parseCSVStream(filePath, maxRows);
+      parsed = await DataParserService.parseCSVStream(filePath, maxRows, strict);
     } else if (ext === '.xlsx') {
-      parsed = await DataParserService.parseExcel(filePath, maxRows);
+      parsed = await DataParserService.parseExcel(filePath, maxRows, strict);
     } else {
       // Checked before the read, not after the parse. maxRows cannot help
       // here: the CSV path enforces it mid-stream, but JSON has to be whole
@@ -144,13 +143,13 @@ export class DataParserService {
             'Convert it to CSV, which is streamed and has no such limit.',
         );
       }
-      parsed = DataParserService.parseJSON(await readFile(filePath, 'utf-8'), maxRows);
+      parsed = DataParserService.parseJSON(await readFile(filePath, 'utf-8'), maxRows, strict);
     }
     return { ...parsed, sourceBytes, parseDurationMs: performance.now() - startedAt };
   }
 
   /** Parse the first sheet of an .xlsx workbook into rows. */
-  private static async parseExcel(filePath: string, maxRows: number): Promise<ParsedData> {
+  private static async parseExcel(filePath: string, maxRows: number, strict: boolean): Promise<ParsedData> {
     // Lazy import — ExcelJS is only loaded when an Excel file is parsed.
     const { default: ExcelJS } = await import('exceljs');
     const workbook = new ExcelJS.Workbook();
@@ -167,16 +166,39 @@ export class DataParserService {
       headers[colNumber - 1] = String(DataParserService.excelCellValue(cell.value) ?? '');
     });
 
+    if (strict) checkHeaders(headers);
     const rows: Record<string, unknown>[] = [];
     sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
       if (rowNumber === 1) return;
       if (rows.length >= maxRows) {
-        throw new Error(`Row limit exceeded (${maxRows.toLocaleString()}). Increase maxRows explicitly to continue.`);
+        throw new Error(
+          `Row limit exceeded (${maxRows.toLocaleString()}). Increase maxRows explicitly to continue.`,
+        );
       }
-      const record: Record<string, unknown> = {};
+      if (strict)
+        row.eachCell((cell, col) => {
+          if (col > headers.length && cell.value !== null && cell.value !== '')
+            throw Error('XLSX row ' + rowNumber + ', column ' + col + ': value beyond header width');
+        });
+      const record: Record<string, unknown> = Object.create(null);
       headers.forEach((header, index) => {
         if (!header) return;
-        const value = DataParserService.excelCellValue(row.getCell(index + 1).value);
+        const cell = row.getCell(index + 1);
+        const raw = cell.value;
+        if (
+          strict &&
+          raw &&
+          typeof raw === 'object' &&
+          ('error' in raw ||
+            (('formula' in raw || 'sharedFormula' in raw) &&
+              (raw.result == null || (typeof raw.result === 'object' && 'error' in raw.result))))
+        )
+          throw Error(
+            `XLSX row ${rowNumber}, column ${index + 1}: export a literal value instead of an unresolved formula or error`,
+          );
+        const value = DataParserService.excelCellValue(raw);
+        if (strict && typeof value === 'number')
+          checkedNumber(value, 'XLSX row ' + rowNumber + ', column ' + (index + 1));
         record[header] = value ?? '';
       });
       rows.push(record);
@@ -199,7 +221,7 @@ export class DataParserService {
       if ('result' in cell) return DataParserService.excelCellValue(cell.result);
       // Rich text cells: concatenate the runs.
       if (Array.isArray(cell.richText)) {
-        return (cell.richText as { text?: string }[]).map(part => part.text ?? '').join('');
+        return (cell.richText as { text?: string }[]).map((part) => part.text ?? '').join('');
       }
       // Hyperlink cells expose display text.
       if ('text' in cell) return DataParserService.excelCellValue(cell.text);
@@ -209,38 +231,65 @@ export class DataParserService {
     return value;
   }
 
-  private static async parseCSVStream(filePath: string, maxRows: number): Promise<ParsedData> {
-    const parser = createReadStream(filePath).pipe(createCSVParser({
-      columns: true,
-      skip_empty_lines: true,
-      cast: (value, context) => {
-        if (context.header) return value;
-        const numeric = castNumeric(value);
-        if (numeric !== undefined) return numeric;
-        // Boolean
-        if (value === 'true') return true;
-        if (value === 'false') return false;
-        return value;
-      },
-      relax_column_count: true,
-    }));
-
-    const records: Record<string, unknown>[] = [];
-    for await (const record of parser) {
-      if (records.length >= maxRows) {
-        parser.destroy();
-        throw new Error(`Row limit exceeded (${maxRows.toLocaleString()}). Increase maxRows explicitly to continue.`);
+  private static async parseCSVStream(
+    filePath: string,
+    maxRows: number,
+    strict: boolean,
+  ): Promise<ParsedData> {
+    const stream = createReadStream(filePath);
+    // ReadStream.destroy() is asynchronous: on an early validation error the
+    // OS file descriptor may still be open when the parse promise rejects.
+    // Capture close before reading so callers can safely replace/remove files
+    // immediately on Windows, including after a failed strict import.
+    const streamClosed = new Promise<void>((resolve) => stream.once('close', resolve));
+    // Keep arrays until header and record width checks are complete.
+    const parser = createCSVParser({ bom: true, skip_empty_lines: true, relax_column_count: true });
+    stream.on('error', (error) => parser.destroy(error)).pipe(parser);
+    let headers: string[] | undefined;
+    const rows: Record<string, unknown>[] = [];
+    try {
+      for await (const cells of parser as AsyncIterable<string[]>) {
+        if (!headers) {
+          headers = cells;
+          if (strict) checkHeaders(headers);
+          continue;
+        }
+        if (strict && cells.length !== headers.length)
+          throw Error(
+            'CSV row ' +
+              (rows.length + 2) +
+              ': expected ' +
+              headers.length +
+              ' fields, received ' +
+              cells.length +
+              '. Use explicit empty cells.',
+          );
+        if (rows.length >= maxRows)
+          throw new Error(
+            `Row limit exceeded (${maxRows.toLocaleString()}). Increase maxRows explicitly to continue.`,
+          );
+        const record: Record<string, unknown> = Object.create(null);
+        for (let i = 0; i < Math.min(headers.length, cells.length); i++) {
+          const value = cells[i];
+          const n = castNumeric(value);
+          if (strict && n !== undefined && value.includes('.'))
+            checkedNumber(n, 'CSV row ' + (rows.length + 2) + ', column ' + (i + 1), value.trim());
+          record[headers[i]] = n ?? (value === 'true' ? true : value === 'false' ? false : value);
+        }
+        rows.push(record);
       }
-      records.push(record as Record<string, unknown>);
+    } finally {
+      stream.destroy();
+      parser.destroy();
+      await streamClosed;
     }
-
-    const headers = records.length > 0 ? Object.keys(records[0]) : [];
-    return { rows: records, headers, format: 'csv' };
+    return { rows, headers: headers ?? [], format: 'csv' };
   }
 
-  private static parseJSON(content: string, maxRows: number): ParsedData {
+  private static parseJSON(content: string, maxRows: number, strict: boolean): ParsedData {
     let data: unknown;
     try {
+      if (strict) checkJSON(content);
       data = JSON.parse(content);
     } catch (e) {
       throw new Error(`JSON parse error: ${e instanceof Error ? e.message : String(e)}`);
@@ -253,20 +302,25 @@ export class DataParserService {
     } else if (data && typeof data === 'object') {
       // Find the first array property (flatten nested)
       const obj = data as Record<string, unknown>;
-      const arrayKey = Object.keys(obj).find(k => Array.isArray(obj[k]));
-      if (arrayKey) {
+      const arrayKey = Object.keys(obj).find((k) => Array.isArray(obj[k]));
+      if (strict && arrayKey !== undefined && Object.keys(obj).length !== 1)
+        throw Error('JSON row 1: use a flat object or a single array wrapper without extra fields');
+      if (arrayKey !== undefined) {
         rows = obj[arrayKey] as Record<string, unknown>[];
       } else {
         rows = [obj];
       }
     } else {
+      if (strict) throw Error('JSON row 1: expected a flat object');
       rows = [];
     }
 
     if (rows.length > maxRows) {
-      throw new Error(`Row limit exceeded (${maxRows.toLocaleString()}). Increase maxRows explicitly to continue.`);
+      throw new Error(
+        `Row limit exceeded (${maxRows.toLocaleString()}). Increase maxRows explicitly to continue.`,
+      );
     }
 
-    return { rows, headers: unionHeaders(rows), format: 'json' };
+    return { rows, headers: unionHeaders(rows, strict), format: 'json' };
   }
 }

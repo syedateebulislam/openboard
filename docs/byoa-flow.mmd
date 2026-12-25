@@ -1,0 +1,9 @@
+flowchart LR
+    D[(Approved CSV / XLSX / JSON)] --> P[Strict prepare / field profile]
+    P --> A[Host agent: Codex / Claude Code / OpenClaw / other]
+    A --> S[DashboardSpec v1 JSON]
+    S --> V[Validate / health check / atomic snapshot]
+    V --> L[Native shell / local loopback preview]
+    D --> F[Refresh: validate latest data]
+    F --> V
+    L -. stop preview .-> X[Close listener]

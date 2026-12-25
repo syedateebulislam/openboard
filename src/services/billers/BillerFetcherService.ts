@@ -17,7 +17,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, readFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { crossSpawn } from '../../utils/crossSpawn.js';
 import { DashboardUpdateService } from '../project/DashboardUpdateService.js';
@@ -161,6 +161,7 @@ export function dashboardDataNeedsRefresh(
   if (Number.isNaN(anchorMs)) return true;
 
   try {
+    if (board.sourceHash) return createHash("sha256").update(readFileSync(dataFile)).digest("hex") !== board.sourceHash;
     return statSync(dataFile).mtimeMs > anchorMs;
   } catch {
     return false;

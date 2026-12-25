@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { assertProviderAvailable, lockSelectors, overlaps } from './Selectors.js';
+import { dirname, join } from 'node:path';
 import { ConfigService } from '../config/ConfigService.js';
 import type { BoardConfig } from '../../types/board.js';
 import { PromptHistoryService } from './PromptHistoryService.js';
@@ -31,12 +32,22 @@ export class BoardRegistryService {
   }
 
   upsertBoard(board: BoardConfig): BoardConfig[] {
-    const boards = this.listBoards();
-    const index = boards.findIndex((b) => b.id === board.id || b.name === board.name);
-    const updated = index >= 0
-      ? boards.map((b, i) => (i === index ? board : b))
-      : [...boards, board];
-    this.config.set('boards', updated);
+    const root = this.config.configPath ? dirname(this.config.configPath) : undefined;
+    const lock = lockSelectors(root);
+    let updated: BoardConfig[];
+    try {
+      const boards = this.listBoards();
+      const index = boards.findIndex((b) => b.id === board.id);
+      if (index < 0 || boards[index].name !== board.name || boards[index].title !== board.title) {
+        assertProviderAvailable(board, root);
+        if (boards.some((b, i) => i !== index && overlaps(board, b)))
+          throw Error('Dashboard selector already exists. Choose another name or use update.');
+      }
+      updated = index >= 0 ? boards.map((b, i) => (i === index ? board : b)) : [...boards, board];
+      this.config.set('boards', updated);
+    } finally {
+      lock.release();
+    }
     new PromptHistoryService(this.config).ensure(board.id);
     return updated;
   }

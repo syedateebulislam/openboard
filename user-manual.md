@@ -1,10 +1,30 @@
 ﻿# OpenBoardCLI User Manual
 
-This manual is for humans using the OpenBoardCLI terminal UI.
+This manual covers both the terminal UI and using a host agent to design a local dashboard.
+
+## Bring your own agent
+
+**BYOA (Bring Your Own Agent), v1 beta:** use a capable existing assistant (Codex, Claude Code, OpenClaw or another host) to author DashboardSpec JSON rather than configure a second model. Requires OpenBoardCLI 2.5.0 or newer. Use a build whose `openboard --help` lists `agent prepare`. A host may choose to use its own authorized subagent; OpenBoardCLI does not spawn one or install a model.
+
+Use your existing assistant to write [a dashboard spec](skills/openboard/example.json). This path needs no OpenBoard provider setup or login. Choose a dedicated private OPENBOARD_CONFIG_DIR. It stores the imported rows on disk in plaintext. Review the column names before sharing the prepare result.
+
+```sh
+openboard agent prepare --data sales.csv --name Sales --json
+openboard agent apply --run "$RUN_ID" --artifact dashboard.json --json
+openboard agent preview --dashboard sales --json
+```
+
+Before importing, check for duplicate or empty headers, extra cells and repeated JSON keys. CSV accepts UTF-8 BOMs and quoted multiline fields. Include a separator for each missing CSV value. Spreadsheet rows can have empty cells. Use flat JSON records and store long identifiers as strings. All rows contribute columns. External dashboards reject unsafe numeric totals. See [validated local imports](Agent.md#validated-local-imports) for precision and format limits. If validation fails, your existing dashboard stays available.
+
+Add `--type finance --quality high` to prepare for the finance template’s guidance. The host gets design suggestions alongside the schema. Local previews share the app header, theme switch, category navigation and chart styles. Use **View values** under a chart to check exact totals. The local preview uses its private URL instead of an account session. It has no generated Overview tab.
+
+Replace RUN_ID with the ID from prepare. Open the returned URL locally and keep the command running. Stop with Ctrl+C. Anyone with access to this loopback URL can view all external tabs in this config directory. To update data, run `openboard agent refresh --dashboard sales --json` and restart preview. To change layout or schema, prepare with `--dashboard sales` and apply the new artifact. These local dashboards are excluded from deployment and the interactive dashboard list. Keep the unencrypted snapshots in a private config directory. Names are shared with provider dashboards. Use the qualified selector in `openboard agent list --json` for older conflicts. Cancel an abandoned create to release its name. Run `openboard agent runs --json` to see both histories. Cancelled runs cannot resume.
+
+To delete one external dashboard and its stored runs, use `openboard agent remove --dashboard external:sales --json`. Source files remain. Deletion closes all external previews for this config. **Remove --all affects both kinds of dashboard** and may redeploy the provider app in deploying modes. If removal fails, inspect the list before retrying. See the [automation guide](Agent.md#bring-your-own-agent) for validation, cancellation, resume and MCP.
 
 ## What OpenBoardCLI Does
 
-OpenBoardCLI turns CSV/Excel/JSON data into a deployed analytics app. It creates one shared React app called the OpenBoardCLI workspace. Each dashboard you add becomes a tab in that app; tab composition is managed by OpenBoardCLI itself, so one change can never break another dashboard's tab.
+The provider-backed workflow turns CSV/Excel/JSON into a local or deployed analytics app depending on the mode. BYOA uses a separate local preview. It creates one shared React app called the OpenBoardCLI workspace. Each dashboard you add becomes a tab in that app; tab composition is managed by OpenBoardCLI itself, so one change can never break another dashboard's tab.
 
 The workflow is:
 
@@ -40,7 +60,7 @@ The TUI opens with:
 ╔═══════════════════════════════════════╗
 ║           [>_] OpenBoardCLI           ║
 ║     Analytics Dashboard Generator     ║
-║                v2.4.10                ║
+║                v2.5.0                 ║
 ╚═══════════════════════════════════════╝
 ```
 
@@ -446,7 +466,7 @@ Do not manually edit encrypted config values. Re-enter tokens through Settings.
 
 For automation, see [Agent.md](./Agent.md).
 
-Common commands:
+For BYOA, see [the workflow above](#bring-your-own-agent) and [Agent.md](Agent.md#bring-your-own-agent). Common provider-backed commands:
 
 ```bash
 openboard agent create --data ./data.csv --name "Sales"
@@ -459,6 +479,8 @@ openboard rollback --dashboard sales
 ## Troubleshooting
 
 ### LLM not configured
+
+Setup is needed only for the provider-backed path. BYOA can prepare, apply and preview without it. If a command is missing, confirm you installed a build supporting BYOA.
 
 Open Settings or LLM Setup and configure a provider.
 

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "columns": 2,
+  "filters": ["category"],
+  "kpis": [
+    {"label": "Total", "op": "sum", "field": "amount"},
+    {"label": "Purchases", "op": "count", "field": "merchant"}
+  ],
+  "charts": [
+    {"label": "By category", "type": "bar", "groupBy": "category", "op": "sum", "field": "amount"}
+  ]
+}

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 /**
  * ProjectLockService — per-project-directory lockfile so concurrent OpenBoardCLI
  * runs (e.g. a cron `update --all` overlapping a manual TUI deploy) don't
@@ -15,7 +16,7 @@
  * message names the lockfile — a user with no other run active can delete it.
  */
 
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const LOCK_FILE = '.openboard.lock';
@@ -77,7 +78,7 @@ function registerCleanup(): void {
 }
 
 export class ProjectLockService {
-  static acquire(projectDir: string): LockHandle {
+  static acquire(projectDir: string, strict = false): LockHandle {
     const lockPath = join(projectDir, LOCK_FILE);
     const payload: LockPayload = { pid: process.pid, createdAt: new Date().toISOString() };
     let acquired = false;
@@ -86,7 +87,13 @@ export class ProjectLockService {
     // lock is removed and creation is attempted once more.
     for (let attempt = 0; attempt < 2 && !acquired; attempt++) {
       try {
-        writeFileSync(lockPath, JSON.stringify(payload), { flag: 'wx' });
+        if (strict) {
+          // Publish a complete owner record atomically. Never evict a live
+          // selector writer on a timer (bulk removal may include a build).
+          const temp = lockPath + '.' + randomUUID();
+          writeFileSync(temp, JSON.stringify(payload));
+          try { linkSync(temp, lockPath); } finally { unlinkSync(temp); }
+        } else writeFileSync(lockPath, JSON.stringify(payload), { flag: 'wx' });
         acquired = true;
       } catch (error: unknown) {
         const err = error as NodeJS.ErrnoException;
@@ -94,6 +101,9 @@ export class ProjectLockService {
           return { success: false, error: `Could not acquire project lock: ${err.message}`, release: () => {} };
         }
         const existing = ProjectLockService.readLock(lockPath);
+        // The owner may have released between EEXIST and the read. Never
+        // unlink a new writer's record when we didn't observe an owner.
+        if (strict && !existing) continue;
 
         // A lock carrying our own pid needs care. If this process is genuinely
         // holding it — the biller scheduler can fire while the TUI is mid
@@ -111,7 +121,7 @@ export class ProjectLockService {
         const leakedByUs = existing?.pid === process.pid;
 
         const stale = !existing || leakedByUs || !isProcessAlive(existing.pid) ||
-          Date.now() - new Date(existing.createdAt).getTime() > STALE_AFTER_MS;
+          (!strict && Date.now() - new Date(existing.createdAt).getTime() > STALE_AFTER_MS);
         if (!stale) {
           return {
             success: false,
@@ -124,7 +134,16 @@ export class ProjectLockService {
           };
         }
         try {
-          unlinkSync(lockPath);
+          if (strict) {
+            const guard = lockPath + '.reclaim';
+            writeFileSync(guard, '', { flag: 'wx' });
+            try {
+              const latest = ProjectLockService.readLock(lockPath);
+              if (latest?.pid !== existing?.pid || latest?.createdAt !== existing?.createdAt)
+                throw Error('Owner changed. Retry.');
+              unlinkSync(lockPath);
+            } finally { unlinkSync(guard); }
+          } else unlinkSync(lockPath);
         } catch (unlinkError: unknown) {
           const message = unlinkError instanceof Error ? unlinkError.message : String(unlinkError);
           return { success: false, error: `Could not remove stale project lock: ${message}`, release: () => {} };

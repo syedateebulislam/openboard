@@ -122,7 +122,7 @@ export class ProjectManager {
    * Scaffold a new dashboard project from the template.
    * Creates the project folder and populates it with template files.
    */
-  async scaffold(board: BoardConfig): Promise<ScaffoldResult> {
+  async scaffold(board: BoardConfig, register = true): Promise<ScaffoldResult> {
     try {
       const registry = new BoardRegistryService();
       const existingProjectDir = this.sharedWorkspace ? registry.getSharedProjectDir() : undefined;
@@ -168,7 +168,7 @@ export class ProjectManager {
         outputDir: projectDir,
       };
 
-      if (this.sharedWorkspace) {
+      if (this.sharedWorkspace && register) {
         registry.upsertBoard(updatedBoard);
       }
 
@@ -703,6 +703,7 @@ export class ProjectManager {
     'src/components/DashboardTabs.tsx',
     'src/components/DashboardHeader.tsx',
     'src/components/InsightCard.tsx',
+    'src/ui/SpecWidgets.tsx',
     'src/components/ErrorBoundary.tsx',
     'src/hooks/useTheme.ts',
     'api/_auth.ts',

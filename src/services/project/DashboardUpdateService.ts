@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { assertProviderAvailable } from './Selectors.js';
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { normalizeUserPath } from '../../utils/pathNormalizer.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -29,6 +30,15 @@ import { DashboardManifestService } from './DashboardManifestService.js';
 import { DashboardBuildPipeline } from './DashboardBuildPipeline.js';
 import { RefreshAllDashboardsUseCase } from './useCases/RefreshAllDashboardsUseCase.js';
 import { DashboardPromptService } from './DashboardPromptService.js';
+
+export function sourceHash(path: string) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function artifactHash(dir: string, files: string[]) {
+  return createHash('sha256').update(JSON.stringify(files.map(file =>
+    [file, sourceHash(join(dir, 'src', file))]))).digest('hex');
+}
 
 export type UpdateProgress = (line: string) => void;
 
@@ -108,6 +118,7 @@ interface RefreshExecutionOptions {
 
 interface WorkspaceMutation {
   files: Map<string, string | undefined>;
+  data: Map<string, Buffer | undefined>;
   boards: BoardConfig[];
   masterState: ReturnType<BoardRegistryService['getMasterState']>;
 }
@@ -287,7 +298,8 @@ export class DashboardUpdateService {
   }
 
   findBoard(selector: string): BoardConfig | undefined {
-    return this.listBoards().find((board) => matchesBoard(board, selector));
+    const boards = this.listBoards();
+    return boards.find(board => board.id === selector) ?? boards.find(board => matchesBoard(board, selector));
   }
 
   listRuns(limit = 20): RunRecord[] {
@@ -351,6 +363,7 @@ export class DashboardUpdateService {
         };
       }
 
+      assertProviderAvailable(boardName);
       const board: BoardConfig = {
         id: `board-${randomUUID()}`,
         name: boardName.name,
@@ -366,7 +379,7 @@ export class DashboardUpdateService {
       };
 
       reporter.log(`Preparing OpenBoardCLI workspace for "${board.title}"...`);
-      const scaffold = await this.projectManager.scaffold(board);
+      const scaffold = await this.projectManager.scaffold(board, false);
       if (!scaffold.success || !scaffold.projectDir) {
         return this.failure(run, { board }, `Scaffold failed: ${scaffold.error}`);
       }
@@ -389,7 +402,11 @@ export class DashboardUpdateService {
         return this.failure(run, { board: initializedBoard }, lock.error ?? 'Project lock failed');
       }
 
-      await this.writeProtectedData(initializedBoard, parsed, dataSummary, reporter.progress);
+      if (this.findBoard(initializedBoard.name)) {
+        return this.failure(run, {}, 'Dashboard already exists. Use update.');
+      }
+      initializedBoard.sourceHash = sourceHash(dataFile);
+
 
       const initialPrompt = this.buildInitialPrompt(initializedBoard, dataSummary, options.prompt);
       const writtenFiles = await this.generateAndWriteFiles(
@@ -411,7 +428,7 @@ export class DashboardUpdateService {
         components: [...new Set([...initializedBoard.components, ...writtenFiles])],
         generatedAt: new Date().toISOString(),
       };
-      this.registry.upsertBoard(updatedBoard);
+      await this.writeProtectedData(initializedBoard, parsed, dataSummary, reporter.progress);
       this.history.append({
         boardId: updatedBoard.id,
         boardName: updatedBoard.name,
@@ -426,7 +443,7 @@ export class DashboardUpdateService {
         ),
       });
 
-      const masterFiles = await this.syncMasterTab(scaffold.projectDir, reporter, run);
+      const masterFiles = await this.syncMasterTab(scaffold.projectDir, reporter, run, updatedBoard);
 
       return await this.buildPushDeploy(
         updatedBoard,
@@ -532,6 +549,11 @@ export class DashboardUpdateService {
         return this.failure(run, { board }, lock.error ?? 'Project lock failed');
       }
 
+      const fingerprint = sourceHash(dataFile);
+      if (board.sourceHash === fingerprint && (!modeAllowsDeploy(getAppMode()) || board.lastDeployed)) {
+        this.runs.complete(run);
+        return { success: true, board, reused: true, runId: run.runId };
+      }
       reporter.phase('write', 'Writing refreshed dashboard data');
       await this.writeProtectedData(board, parsed, latestSummary, reporter.progress);
 
@@ -577,6 +599,7 @@ export class DashboardUpdateService {
         ...deployedBoard,
         outputDir: projectDir,
         dataSummary: latestSummary,
+        sourceHash: fingerprint,
         generatedAt: updatedBoard.generatedAt,
       };
       this.registry.upsertBoard(refreshedBoard);
@@ -717,6 +740,7 @@ Requirements:
         ...board,
         outputDir: projectDir,
         dataSummary: latestSummary,
+        sourceHash: sourceHash(dataFile),
         components: [...new Set([...board.components, ...writtenFiles])],
         generatedAt: new Date().toISOString(),
       };
@@ -961,10 +985,11 @@ Requirements:
     const updatedInputBoard: BoardConfig = {
       ...board,
       outputDir: projectDir,
+      sourceHash: sourceHash(dataFile),
       dataFiles: [dataFile, ...board.dataFiles.filter((file) => file !== dataFile)],
       dataSummary,
     };
-    await this.writeProtectedData(updatedInputBoard, parsed, dataSummary, reporter.progress);
+
 
     const prompt = this.buildPromptUpdatePrompt(updatedInputBoard, dataSummary, userPrompt);
     const writtenFiles = await this.generateAndWriteFiles(updatedInputBoard, prompt, reporter, run, signal);
@@ -972,6 +997,7 @@ Requirements:
       throw new Error('LLM did not return any writable files.');
     }
 
+    await this.writeProtectedData(updatedInputBoard, parsed, dataSummary, reporter.progress);
     const updatedBoard: BoardConfig = {
       ...updatedInputBoard,
       components: [...new Set([...updatedInputBoard.components, ...writtenFiles])],
@@ -1178,6 +1204,7 @@ Requirements:
     if (!run) {
       return { success: false, error: `Run not found: ${runId}`, errorCode: 'E_RUN_NOT_FOUND' };
     }
+    if (run.status === 'running') return { success: false, error: 'Run is still active', runId };
     if (run.status === 'succeeded') {
       this.note(onProgress, `Run ${runId} already succeeded; returning its result.`);
       return this.resultFromRun(run);
@@ -1187,20 +1214,32 @@ Requirements:
       ? this.listBoards().find((b) => b.id === run.boardId)
       : undefined;
 
+    if (run.action === 'refresh' && run.options.dataOnly) {
+      return this.refreshDataBySelector(String(run.options.dashboard), onProgress, signal);
+    }
+    if (run.writtenFiles?.length && !this.validArtifact(run, board)) {
+      return { success: false, runId, errorCode: 'E_VALIDATION',
+        error: 'Generated artifact missing, rolled back or changed. Re-run the original command.' };
+    }
+
     if (
       board &&
       run.writtenFiles && run.writtenFiles.length > 0 &&
       run.projectDir && existsSync(run.projectDir)
     ) {
       this.note(onProgress, `Resuming run ${runId} from build (generation already completed; no LLM cost).`);
-      run.status = 'running';
-      this.runs.save(run);
+
       const reporter = this.makeReporter(onProgress, run);
       const lock = ProjectLockService.acquire(run.projectDir);
       if (!lock.success) {
         return this.failure(run, { board }, lock.error ?? 'Project lock failed');
       }
       try {
+        if (!this.validArtifact(run, this.findBoard(board.id))) {
+          return this.failure(run, {}, 'Dashboard changed while acquiring the lock.');
+        }
+        run.status = 'running';
+        this.runs.save(run);
         return await this.buildPushDeploy(
           { ...board, outputDir: run.projectDir },
           run.writtenFiles,
@@ -1316,6 +1355,7 @@ Requirements:
     projectDir: string,
     reporter: PipelineReporter,
     run?: RunRecord,
+    pending?: BoardConfig,
   ): Promise<string[]> {
     try {
       // Migrate the product-owned normalizer before the cached master-state
@@ -1335,7 +1375,8 @@ Requirements:
         );
       }
 
-      const boards = this.registry.listBoards();
+      const boards = [...this.registry.listBoards()];
+      if (pending) boards.push(pending);
       const masterPath = join(projectDir, 'src', 'components', 'MasterDashboard.tsx');
 
       if (boards.length === 0) {
@@ -1484,10 +1525,26 @@ Requirements:
     return { success: false, error, errorCode, runId: run?.runId, ...partial };
   }
 
+  private validArtifact(run: RunRecord, board?: BoardConfig): boolean {
+    if (!board || board.outputDir !== run.projectDir || !run.writtenFiles?.length || !run.artifactHash) return false;
+    try {
+      return board.components.some(file => file.endsWith('.tsx') && run.writtenFiles!.includes(file))
+        && artifactHash(board.outputDir, run.writtenFiles) === run.artifactHash;
+    } catch { return false; }
+  }
+
   private resultFromRun(run: RunRecord): DashboardUpdateResult {
     const board = run.boardId
       ? this.listBoards().find((b) => b.id === run.boardId)
       : undefined;
+    if (run.action === 'create' || run.action === 'update') {
+      const manifest = join(board?.outputDir ?? '', 'src/generated/dashboardManifest.tsx');
+      if (!board || !this.validArtifact(run, board) || !existsSync(manifest)
+        || !readFileSync(manifest, 'utf8').includes(`case ${JSON.stringify(board.name)}: return <DashboardComponent`)
+        || !existsSync(join(board.outputDir, 'dist/index.html'))) {
+        return { success: false, runId: run.runId, error: 'Cannot verify previous dashboard build. Regenerate it.', errorCode: 'E_VALIDATION' };
+      }
+    }
     return {
       success: true,
       board,
@@ -1572,6 +1629,7 @@ Requirements:
         reporter.log(`Skipped disallowed generated file: ${file.path}`);
       }
     }
+    if (run && board.id === run.boardId && run.action !== 'refresh') run.artifactHash = artifactHash(projectDir, writtenFiles);
     reporter.log(`Wrote ${writtenFiles.length} file(s): ${writtenFiles.join(', ')}`);
     return writtenFiles;
   }
@@ -1605,6 +1663,12 @@ Requirements:
   ): Promise<void> {
     const projectDir = board.outputDir || this.registry.getSharedProjectDir();
     if (!projectDir) return;
+    const mutation = this.mutationFor(projectDir);
+    const slug = board.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    for (const name of [slug + '.json', 'dashboard-data.json', 'protected-data.ts']) {
+      const file = join(projectDir, 'api', '_data', name);
+      if (!mutation.data.has(file)) mutation.data.set(file, existsSync(file) ? readFileSync(file) : undefined);
+    }
     const path = await this.templateService.writeProtectedDashboardData(projectDir, board.name, {
       rows: parsed.rows,
       headers: parsed.headers,
@@ -1749,18 +1813,39 @@ Requirements:
     }
 
     const buildPipeline = new DashboardBuildPipeline({
-      boards: () => this.registry.listBoards(),
-      syncManifest: (dir, boards) => this.manifest.sync(dir, boards),
+      boards: () => {
+        const boards = this.registry.listBoards();
+        return run?.action === 'create' && !boards.some(b => b.id === board.id) ? [...boards, board] : boards;
+      },
+      syncManifest: async (dir, boards) => {
+        const result = await this.manifest.sync(dir, boards);
+        if ((run?.action === 'create' || run?.action === 'update') && result.missingBoards.includes(board.title)) {
+          throw new Error('Missing generated dashboard component');
+        }
+        return result;
+      },
       syncShell: (dir) => this.templateService.syncShellFiles(dir),
       hasDependencies: (dir) => this.projectManager.getProjectInfo(dir)?.hasNodeModules ?? true,
       install: (dir, progress) => this.projectManager.install(dir, progress, signal),
       build: (dir, progress) => this.projectManager.build(dir, progress, signal),
       repair: (dir, files, error) => this.repairAndRebuild(dir, files, error, reporter, board, run),
     });
-    const buildResult = await buildPipeline.execute(projectDir, writtenFiles, reporter);
+    const buildResult = await buildPipeline.execute(projectDir, writtenFiles, reporter)
+      .catch(error => ({ success: false, error: String(error) }));
     if (!buildResult.success) {
       await this.rollbackWorkspaceMutation(projectDir, reporter);
       return this.failure(run, { board, writtenFiles }, buildResult.error ?? 'Build failed.');
+    }
+    if (run && (run.action === 'create' || run.action === 'update')) {
+      run.artifactHash = artifactHash(projectDir, writtenFiles);
+    }
+    if (run?.action === 'create') {
+      try {
+        this.registry.upsertBoard(board);
+      } catch (error) {
+        await this.rollbackWorkspaceMutation(projectDir, reporter);
+        return this.failure(run, { board }, error instanceof Error ? error.message : String(error));
+      }
     }
     this.pendingMutations.delete(resolve(projectDir));
 
@@ -1858,18 +1943,24 @@ Requirements:
     );
   }
 
-  private captureGeneratedFile(projectDir: string, filePath: string): void {
+  private mutationFor(projectDir: string): WorkspaceMutation {
     const key = resolve(projectDir);
     let mutation = this.pendingMutations.get(key);
     if (!mutation) {
       mutation = {
         files: new Map(),
+        data: new Map(),
         boards: this.registry.listBoards(),
         masterState: this.registry.getMasterState(),
       };
       this.pendingMutations.set(key, mutation);
     }
 
+    return mutation;
+  }
+
+  private captureGeneratedFile(projectDir: string, filePath: string): void {
+    const mutation = this.mutationFor(projectDir);
     const normalized = filePath.replace(/\\/g, '/');
     if (mutation.files.has(normalized)) return;
     const absolute = join(projectDir, 'src', normalized);
@@ -1887,6 +1978,10 @@ Requirements:
       } else {
         await this.templateService.writeGeneratedFile(projectDir, filePath, content);
       }
+    }
+    for (const [file, bytes] of mutation.data) {
+      if (bytes) writeFileSync(file, bytes);
+      else if (existsSync(file)) unlinkSync(file);
     }
     this.registry.replaceBoards(mutation.boards);
     this.registry.setMasterState(mutation.masterState);

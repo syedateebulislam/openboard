@@ -8,7 +8,7 @@
  *  - token accounting per run
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { renameSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -30,6 +30,9 @@ export interface RunTokenUsage {
 }
 
 export interface RunRecord {
+  pid?: number;
+  heartbeat?: number;
+  artifactHash?: string;
   runId: string;
   action: RunAction;
   status: RunStatus;
@@ -54,6 +57,7 @@ export interface RunRecord {
 const MAX_RUNS_KEPT = 100;
 
 export class RunStateService {
+  private cleanup = new Map<string, () => void>();
   private runsDir: string;
 
   constructor(configDir?: string) {
@@ -82,19 +86,55 @@ export class RunStateService {
 
   save(record: RunRecord): void {
     record.updatedAt = new Date().toISOString();
-    try {
-      if (!existsSync(this.runsDir)) mkdirSync(this.runsDir, { recursive: true });
-      writeFileSync(this.runPath(record.runId), JSON.stringify(record, null, 2), 'utf-8');
-    } catch {
-      // Run state is best-effort; never fail the pipeline over bookkeeping.
+    if (record.status === 'running') {
+      record.pid = process.pid;
+      if (!this.cleanup.has(record.runId)) {
+        const stop = () => this.cancel(record, 'Interrupted by signal');
+        process.prependOnceListener('SIGINT', stop);
+        process.prependOnceListener('SIGTERM', stop);
+        const timer = setInterval(() => this.persist(record), 10000).unref();
+        this.cleanup.set(record.runId, () => {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+          clearInterval(timer);
+        });
+      }
+    } else {
+      this.cleanup.get(record.runId)?.();
+      this.cleanup.delete(record.runId);
     }
+    this.persist(record);
+  }
+
+  private persist(record: RunRecord) {
+    if (record.status === 'running') record.heartbeat = Date.now();
+    try {
+      mkdirSync(this.runsDir, { recursive: true });
+      const path = this.runPath(record.runId);
+      const temp = path + '.' + process.pid;
+      writeFileSync(temp, JSON.stringify(record, null, 2), { mode: 0o600 });
+      renameSync(temp, path);
+    } catch {
+      // Best-effort history. Never truncate the last usable checkpoint.
+    }
+  }
+
+  private recover(record: RunRecord) {
+    if (record.status !== 'running') return record;
+    let stale = Date.now() - (record.heartbeat ?? Date.parse(record.updatedAt)) > 120000;
+    if (record.pid) {
+      try { process.kill(record.pid, 0); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') stale = true; }
+    }
+    if (stale) this.fail(record, 'Interrupted before completion', 'E_INTERRUPTED');
+    return record;
   }
 
   get(runId: string): RunRecord | undefined {
     const path = this.runPath(runId);
     if (!existsSync(path)) return undefined;
     try {
-      return JSON.parse(readFileSync(path, 'utf-8')) as RunRecord;
+      return this.recover(JSON.parse(readFileSync(path, 'utf-8')));
     } catch {
       return undefined;
     }
@@ -102,6 +142,8 @@ export class RunStateService {
 
   /** Discard a run that turned out not to need tracking (e.g. a chat turn that wrote no files). */
   remove(runId: string): void {
+    this.cleanup.get(runId)?.();
+    this.cleanup.delete(runId);
     try {
       const path = this.runPath(runId);
       if (existsSync(path)) unlinkSync(path);
@@ -116,7 +158,7 @@ export class RunStateService {
     for (const file of readdirSync(this.runsDir)) {
       if (!file.endsWith('.json')) continue;
       try {
-        records.push(JSON.parse(readFileSync(join(this.runsDir, file), 'utf-8')) as RunRecord);
+        records.push(this.recover(JSON.parse(readFileSync(join(this.runsDir, file), 'utf-8'))));
       } catch {
         // skip unreadable record
       }
@@ -226,7 +268,7 @@ export class RunStateService {
     try {
       const all = this.list(Number.MAX_SAFE_INTEGER);
       for (const stale of all.slice(MAX_RUNS_KEPT)) {
-        unlinkSync(this.runPath(stale.runId));
+        if (stale.status !== 'running') unlinkSync(this.runPath(stale.runId));
       }
     } catch {
       // best-effort
