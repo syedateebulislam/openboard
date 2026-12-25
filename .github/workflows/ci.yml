@@ -88,6 +88,8 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Test public registry verification
+        run: node --test scripts/verify-npm-release.test.mjs
       - name: Check npm version gate
         id: version
         run: node scripts/check-npm-release.mjs >> "$GITHUB_OUTPUT"
@@ -157,20 +159,32 @@ jobs:
           sha256sum -c release/checksums.sha256
           node -e 'const [major,minor,patch]=process.argv[1].split(".").map(Number); if(major<11 || (major===11 && (minor<5 || (minor===5 && patch<1)))) throw Error("npm 11.5.1 or newer required")' "$(npm --version)"
           npm publish "$GITHUB_WORKSPACE/release/openboard-cli-$VERSION.tgz" --access public --tag latest --ignore-scripts
-      - name: Verify public package
-        if: steps.current.outputs.publish == 'true'
+
+  # No publishing credentials here: rerun this failed job alone after npm validation.
+  verify_npm:
+    name: Verify public npm package
+    needs: [package_release, publish_npm]
+    if: ${{ !cancelled() && github.repository == 'syedateebulislam/openboard' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.package_release.result == 'success' && (needs.publish_npm.result == 'success' || (needs.package_release.outputs.publish == 'false' && needs.publish_npm.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        if: needs.package_release.outputs.publish == 'true'
+        with:
+          name: npm-release
+          path: release/
+      - name: Wait for and verify exact public release
         env:
           VERSION: ${{ needs.package_release.outputs.version }}
-        run: |
-          # npm may accept a publish several minutes before its public metadata updates.
-          # Force revalidation rather than relying on a cached pre-publish packument.
-          for attempt in $(seq 1 40); do
-            if [ "$(npm view openboard-cli@latest version --prefer-online --fetch-retries=0 --fetch-timeout=10000 --registry=https://registry.npmjs.org)" = "$VERSION" ]; then
-              echo "Published openboard-cli@$VERSION"
-              exit 0
-            fi
-            echo "Waiting for public registry visibility (attempt $attempt/40)"
-            if [ "$attempt" -lt 40 ]; then sleep 15; fi
-          done
-          echo "npm accepted the publish, but the public latest tag is not yet confirmed; check registry before any retry."
-          exit 1
+          REQUIRE_LATEST: ${{ needs.package_release.outputs.publish }}
+          RELEASE_CHECKSUM_FILE: ${{ needs.package_release.outputs.publish == 'true' && 'release/checksums.sha256' || '' }}
+        run: node scripts/verify-npm-release.mjs
