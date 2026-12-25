@@ -1,6 +1,6 @@
 # OpenBoardCLI Architecture
 
-> Scope: OpenBoardCLI TUI, non-interactive CLI, provider-generated dashboard app and BYOA v1 beta. BYOA is pending npm release.
+> Scope: OpenBoardCLI TUI, non-interactive CLI, provider-generated dashboard app and BYOA v1 beta. BYOA first ships in OpenBoardCLI 2.5.0.
 
 ## Overview
 
@@ -64,7 +64,7 @@ and deploy (TUI and agent flows alike). `App.tsx`, the manifest, and
 
 ## BYOA external generation v1
 
-**Bring Your Own Agent (BYOA)** decouples generation from execution. In the unreleased beta ([PR #24](https://github.com/syedateebulislam/openboard/pull/24)), a capable host agent authors the declarative artifact; OpenBoardCLI performs the local work. The host may use its own reasoning or authorized subagents. No additional OpenBoard provider setup, downloaded model, or API key. The established provider-backed workflow remains supported.
+**Bring Your Own Agent (BYOA)** decouples generation from execution. In the v1 beta (introduced in 2.5.0), a capable host agent authors the declarative artifact; OpenBoardCLI performs the local work. The host may use its own reasoning or authorized subagents. No additional OpenBoard provider setup, downloaded model, or API key. The established provider-backed workflow remains supported.
 
 ![BYOA flow](docs/byoa-flow.svg)
 

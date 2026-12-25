@@ -4,7 +4,7 @@ This manual covers both the terminal UI and using a host agent to design a local
 
 ## Bring your own agent
 
-**BYOA (Bring Your Own Agent), v1 beta:** use a capable existing assistant (Codex, Claude Code, OpenClaw or another host) to author DashboardSpec JSON rather than configure a second model. Available from source in [PR #24](https://github.com/syedateebulislam/openboard/pull/24), pending npm release. Use a build whose `openboard --help` lists `agent prepare`. A host may choose to use its own authorized subagent; OpenBoardCLI does not spawn one or install a model.
+**BYOA (Bring Your Own Agent), v1 beta:** use a capable existing assistant (Codex, Claude Code, OpenClaw or another host) to author DashboardSpec JSON rather than configure a second model. Requires OpenBoardCLI 2.5.0 or newer. Use a build whose `openboard --help` lists `agent prepare`. A host may choose to use its own authorized subagent; OpenBoardCLI does not spawn one or install a model.
 
 Use your existing assistant to write [a dashboard spec](skills/openboard/example.json). This path needs no OpenBoard provider setup or login. Choose a dedicated private OPENBOARD_CONFIG_DIR. It stores the imported rows on disk in plaintext. Review the column names before sharing the prepare result.
 

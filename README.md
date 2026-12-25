@@ -12,7 +12,7 @@ The provider-backed flow generates the user-facing app with a configured LLM. Op
 
 **Use the AI agent you already have, without configuring another model in OpenBoardCLI.** Codex, Claude Code, OpenClaw, or another capable host can author a dashboard specification directly or delegate that work to its own authorized subagent. OpenBoardCLI parses approved data, validates the artifact, and renders the dashboard using its native shell, theme, grouped tabs, KPI cards and Recharts charts.
 
-> **Release status:** BYOA is available from source on [PR #24](https://github.com/syedateebulislam/openboard/pull/24), pending release. It is not in the currently published npm package. Confirm that `openboard --help` lists `agent prepare`.
+> **Release status:** BYOA v1 beta requires OpenBoardCLI **2.5.0 or newer**; version 2.4.10 and earlier do not include this path. Confirm that `openboard --help` lists `agent prepare`.
 
 | Generation path | Who writes the dashboard? | Delivery |
 |---|---|---|
@@ -21,7 +21,7 @@ The provider-backed flow generates the user-facing app with a configured LLM. Op
 
 ### Model-free agent quickstart
 
-From a checked-out feature branch, run `npm ci && npm run build`; use `node /absolute/path/to/openboard/dist/index.js` in place of the installed `openboard` command. From an authorized data directory:
+Install version 2.5.0 or newer (`npm install -g openboard-cli@2.5.0`), or from source run `npm ci && npm run build`; use `node /absolute/path/to/openboard/dist/index.js` in place of the installed `openboard` command. From an authorized data directory:
 
 ```bash
 # POSIX example: choose a private, dedicated config directory
@@ -274,7 +274,7 @@ openboard agent setup llm --provider <name> [--model <model>] [--effort low|medi
 openboard agent setup billers --scripts-dir <dir> --biller-email <address> --biller-app-password <pw> [--biller-key <key>]... [--biller-sync-interval 360]
 openboard agent billers <sync|status> [--biller <key>] [--json]
 openboard agent list | status | runs | resume <run-id> | rollback [--json]
-# BYOA (source beta, pending npm release)
+# BYOA (local v1 beta, requires 2.5.0+)
 openboard agent prepare --name Sales --data sales.csv --json
 openboard agent apply --run <run-id> --artifact dashboard.json --json
 openboard agent preview --dashboard sales --json
