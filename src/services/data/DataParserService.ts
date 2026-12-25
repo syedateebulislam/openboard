@@ -237,6 +237,11 @@ export class DataParserService {
     strict: boolean,
   ): Promise<ParsedData> {
     const stream = createReadStream(filePath);
+    // ReadStream.destroy() is asynchronous: on an early validation error the
+    // OS file descriptor may still be open when the parse promise rejects.
+    // Capture close before reading so callers can safely replace/remove files
+    // immediately on Windows, including after a failed strict import.
+    const streamClosed = new Promise<void>((resolve) => stream.once('close', resolve));
     // Keep arrays until header and record width checks are complete.
     const parser = createCSVParser({ bom: true, skip_empty_lines: true, relax_column_count: true });
     stream.on('error', (error) => parser.destroy(error)).pipe(parser);
@@ -276,6 +281,7 @@ export class DataParserService {
     } finally {
       stream.destroy();
       parser.destroy();
+      await streamClosed;
     }
     return { rows, headers: headers ?? [], format: 'csv' };
   }

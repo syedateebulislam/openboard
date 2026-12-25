@@ -1,11 +1,18 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ExcelJS from 'exceljs';
 import { DataParserService } from '../../src/services/data/DataParserService.js';
 import { model, specSchema } from '../../src/services/external/Renderer.js';
 import example from '../../skills/openboard/example.json';
+
+// Observe the actual file handle, rather than relying on POSIX file removal
+// semantics (Windows cannot remove a file until the read stream closes).
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
 
 describe('validated external sources', () => {
   let dir: string;
@@ -38,6 +45,12 @@ describe('validated external sources', () => {
     ['json', '[{"a":-9007199254740992}]', /unsafe/],
   ] as const)('rejects %s %s', async (ext, text, error) => {
     await expect(parse(input(ext, text))).rejects.toThrow(error);
+  });
+  it('closes the source stream before an early validation rejection settles', async () => {
+    const path = input('csv', 'a,b,b\n' + 'A,1,2\n'.repeat(20000));
+    await expect(parse(path)).rejects.toThrow(/duplicate/);
+    const stream = vi.mocked(createReadStream).mock.results.at(-1)?.value;
+    expect(stream?.closed).toBe(true);
   });
   it('retains quoted Unicode, empty fields and text identifiers', async () => {
     const data = await parse(
