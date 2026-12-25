@@ -60,7 +60,7 @@ The TUI opens with:
 ╔═══════════════════════════════════════╗
 ║           [>_] OpenBoardCLI           ║
 ║     Analytics Dashboard Generator     ║
-║                v2.4.10                ║
+║                v2.5.0                 ║
 ╚═══════════════════════════════════════╝
 ```
 
