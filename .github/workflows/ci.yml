@@ -162,12 +162,15 @@ jobs:
         env:
           VERSION: ${{ needs.package_release.outputs.version }}
         run: |
-          for attempt in 1 2 3 4 5; do
-            if [ "$(npm view openboard-cli@latest version --registry=https://registry.npmjs.org)" = "$VERSION" ]; then
+          # npm may accept a publish several minutes before its public metadata updates.
+          # Force revalidation rather than relying on a cached pre-publish packument.
+          for attempt in $(seq 1 40); do
+            if [ "$(npm view openboard-cli@latest version --prefer-online --fetch-retries=0 --fetch-timeout=10000 --registry=https://registry.npmjs.org)" = "$VERSION" ]; then
               echo "Published openboard-cli@$VERSION"
               exit 0
             fi
-            sleep 5
+            echo "Waiting for public registry visibility (attempt $attempt/40)"
+            if [ "$attempt" -lt 40 ]; then sleep 15; fi
           done
-          echo "Registry has not confirmed the latest tag"
+          echo "npm accepted the publish, but the public latest tag is not yet confirmed; check registry before any retry."
           exit 1
