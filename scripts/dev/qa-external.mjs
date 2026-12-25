@@ -115,6 +115,19 @@ try {
   page.on('request', (r) => requests.push(new URL(r.url()).origin));
   const response = await page.goto(url);
   assert(response.headers()['content-security-policy'].includes("script-src 'self'"));
+  assert.equal(response.headers()['cache-control'], 'no-store');
+  assert.equal(response.headers()['referrer-policy'], 'no-referrer');
+  assert(response.headers()['content-security-policy'].includes("frame-ancestors 'none'"));
+  assert.equal((await fetch(url, { method: 'POST' })).status, 404);
+  const { get } = await import('node:http');
+  const wrongHost = await new Promise((resolve, reject) =>
+    get(url, { headers: { Host: 'invalid.example' } }, (r) => {
+      r.resume();
+      resolve(r.statusCode);
+    }).on('error', reject),
+  );
+  assert.equal(wrongHost, 404);
+  console.log('Preview security headers, wrong host and POST rejected as expected');
   assert.equal(await page.locator('input[type=password]').count(), 0);
   assert.equal(await page.locator('output').first().innerText(), '2549');
   await page.getByText('Summary').waitFor();

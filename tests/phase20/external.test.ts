@@ -114,7 +114,7 @@ describe('selector and display boundaries', () => {
   });
   it('keeps the numeric model and formats the preview without float noise', () => {
     const decimal = { ...board, rows: rows.slice(0, 2).map((r, i) => ({ ...r, amount: (i + 1) / 10 })) };
-    expect(model(decimal, [decimal]).metrics[0].value).toBe(0.1 + 0.2);
+    expect(model(decimal, [decimal]).metrics[0].value).toBe(0.3);
     const html = render(decimal, [decimal]);
     expect(html).toContain('<output>0.3</output>');
     expect(html).not.toContain('0.30000000000000004');

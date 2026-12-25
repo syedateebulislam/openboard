@@ -18,7 +18,13 @@ import { profile, render, specSchema, tags, validate, type View } from './Render
 
 const dir = externalDir();
 const path = join(dir, 'registry.json');
-type Source = { file: string; fingerprint: string; fields: ReturnType<typeof profile>; rowCount: number };
+type Source = {
+  validatedImport?: boolean;
+  file: string;
+  fingerprint: string;
+  fields: ReturnType<typeof profile>;
+  rowCount: number;
+};
 type Design = { category?: DashboardType; quality?: 'high' | 'low' };
 type Run = Source &
   Design & {
@@ -75,10 +81,20 @@ function filePath(input: string, artifact = false) {
 async function load(input: string) {
   const file = filePath(input);
   const fingerprint = hash(readFileSync(file));
-  const parsed = await DataParserService.parse(file, { maxRows: 100000 });
+  const parsed = await DataParserService.parse(file, {
+    maxRows: 100000,
+    strict: true,
+    maxJsonBytes: 16777216,
+  });
   if (hash(readFileSync(file)) !== fingerprint) throw Error('Input changed while parsing');
   return {
-    source: { file, fingerprint, fields: profile(parsed), rowCount: parsed.rows.length },
+    source: {
+      validatedImport: true,
+      file,
+      fingerprint,
+      fields: profile(parsed),
+      rowCount: parsed.rows.length,
+    },
     rows: parsed.rows,
   };
 }
@@ -414,13 +430,14 @@ export async function external(action: string, o: Options, checkPath?: (file: st
           status: 'ready',
           dataStale: !existsSync(board.file) || hash(readFileSync(board.file)) !== board.fingerprint,
         };
-      if (board.fingerprint === hash(readFileSync(filePath(board.file))))
+      if (board.validatedImport && board.fingerprint === hash(readFileSync(filePath(board.file))))
         return { ...summary(board), reused: true };
       const { source, rows } = await load(board.file);
       const shape = (s: Source) => JSON.stringify(s.fields.map((f) => [f.name, f.type]).sort());
       if (shape(board) !== shape(source))
         throw Error('Schema changed. Prepare a new artifact with --dashboard');
       Object.assign(board, source, { generatedAt: new Date().toISOString(), rows, revision: randomUUID() });
+      render(board, state.boards);
       await serve(state, board, false);
       if (hash(readFileSync(board.file)) !== board.fingerprint) throw Error('Input changed. Retry refresh');
       save(state);
@@ -451,6 +468,7 @@ export async function external(action: string, o: Options, checkPath?: (file: st
         hash(readFileSync(run.file)) !== run.fingerprint
       )
         throw Error('Already committed or superseded');
+      if (!current.validatedImport) await load(run.file);
       return { ...summary(current), reused: true };
     }
     if (current?.revision !== run.base) throw Error('Dashboard changed. Prepare again');

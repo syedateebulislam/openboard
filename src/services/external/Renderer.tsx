@@ -1,3 +1,5 @@
+import Decimal from 'decimal.js-light';
+import { checkedNumber } from '../data/StrictImport.js';
 import { formatMetric, displayNumber } from '../../../templates/dashboard/src/ui/formatMetric.js';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -47,7 +49,7 @@ export function profile({ headers, rows }: ParsedData) {
     let numeric = true,
       present = 0;
     for (const row of rows) {
-      const value = row[name];
+      const value = Object.hasOwn(row, name) ? row[name] : undefined;
       if (value == null || value === '') continue;
       if (typeof value === 'object' && !(value instanceof Date)) throw Error('Use flat records');
       present++;
@@ -67,24 +69,33 @@ export function validate(spec: Spec, fields: ReturnType<typeof profile>) {
   }
 }
 
+// Exact decimal addition across the supported JS exponent range plus
+// headroom for 100,000 terms. Never round each addition to a binary float.
+const Amount = Decimal.clone({ precision: 360 });
 function aggregate(rows: Rows, m: Spec['kpis'][number]) {
   if (m.op === 'count') return rows.length;
-  let total = 0,
+  let total = new Amount(0),
     count = 0,
     min = Infinity,
     max = -Infinity;
   for (const row of rows) {
     const n = row[m.field];
     if (typeof n !== 'number') continue;
-    total += n;
+    if (m.op === 'sum' || m.op === 'mean') total = total.plus(n);
     count++;
     min = Math.min(min, n);
     max = Math.max(max, n);
   }
   if (!count) return 0;
-  const result = { sum: total, mean: total / count, min, max }[m.op];
-  if (!Number.isFinite(result)) throw Error('Numeric overflow');
-  return result;
+  const where = 'Aggregate ' + m.op;
+  if (m.op === 'min' || m.op === 'max') return checkedNumber(m.op === 'min' ? min : max, where);
+  const exact = m.op === 'mean' ? total.div(count) : total;
+  const result =
+    m.op === 'mean' && !exact.isInteger() ? exact.toSignificantDigits(15, Decimal.ROUND_HALF_UP) : exact;
+  const value = checkedNumber(result.toNumber(), where);
+  if (!result.eq(value) || (!exact.isInteger() && result.isInteger() && !result.eq(exact)))
+    throw Error(where + ': result cannot be represented without precision loss');
+  return value;
 }
 
 // Only plain text, allowlisted element names and the two slots cross the
@@ -120,7 +131,7 @@ function layout(source: string): Layout {
 
 export function model(view: View, boards: View[], query = new URLSearchParams()) {
   const { spec, selector, rows } = view;
-  const value = (row: Rows[number], key: string) => String(row[key] ?? '');
+  const value = (row: Rows[number], key: string) => String(Object.hasOwn(row, key) ? (row[key] ?? '') : '');
   const subset = rows.filter((r) =>
     spec.filters.every((f, i) => !query.get('f' + i) || '=' + value(r, f) === query.get('f' + i)),
   );

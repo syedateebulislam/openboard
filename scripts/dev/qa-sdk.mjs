@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -32,11 +32,26 @@ try {
   await client.connect(transport);
   const { tools } = await client.listTools();
   assert.equal(tools.length, 7);
+  writeFileSync(join(cwd, 'bad.json'), '[{"amount":1,"amount":2}]');
+  writeFileSync(join(cwd, '.hidden.csv'), 'name,n\nA,1');
+  symlinkSync(join(cwd, '.hidden.csv'), join(cwd, 'link.csv'));
+  for (const data of ['bad.json', '.hidden.csv', 'link.csv', '../data.csv'])
+    await call('prepare', { name: 'Reject', data }, true);
+  await call('prepare', { name: 'Reject', data: 'data.csv', command: 'invalid' }, true);
+  console.log('Duplicate JSON, hidden paths, hidden symlink, traversal and unknown arguments rejected');
   const { runId: run } = await call('prepare', { name: 'Credit', data: 'data.csv' });
   assert.equal((await call('status', { run })).status, 'awaiting_artifact');
+  writeFileSync(join(cwd, 'data.csv'), 'merchant,amount,amount\nA,10,90');
+  await call('apply', { run, artifact: 'spec.json' }, true);
+  writeFileSync(join(cwd, 'data.csv'), 'merchant,amount\nA,0.1\nA,0.2\n');
   await call('apply', { run, artifact: 'spec.json' });
   const args = { dashboard: 'credit' };
   assert((await call('refresh', args)).reused);
+  const before = await call('status', args);
+  writeFileSync(join(cwd, 'data.csv'), 'merchant,amount\nA,10,99');
+  await call('refresh', args, true);
+  assert.equal((await call('status', args)).revision, before.revision);
+  writeFileSync(join(cwd, 'data.csv'), 'merchant,amount\nA,0.1\nA,0.2\n');
   const update = await call('prepare', args);
   await call('cancel', { run: update.runId });
   const first = await call('preview', args);
